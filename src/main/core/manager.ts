@@ -76,7 +76,13 @@ import { activateWindowsCoreProxy } from './startupProxy'
 import { shutdownProtectedCore } from './protectedShutdown'
 import { releaseMacDNSGuard } from './macDNSGuard'
 import { syncBootLeakPolicy } from './macBootLeakGuard'
-import { armNetworkGuard, bindNetworkGuard, releaseNetworkGuard } from './networkGuard'
+import {
+  armNetworkGuard,
+  bindNetworkGuard,
+  inspectNetworkGuard,
+  releaseNetworkGuard
+} from './networkGuard'
+import { ResumeReloadCoordinator } from './resumeReload'
 import { applyNetworkProtectionPolicy } from './networkProtectionPolicy'
 import {
   transitionNetworkProtection,
@@ -108,7 +114,6 @@ const automaticRestartDelay = 750
 // macOS 释放 utun 通常需要 1-2 秒；等待 3 秒后再升级为 SIGKILL，
 // 避免新核心启动时旧核心仍占用虚拟网卡。
 const coreShutdownTimeout = 3000
-const resumeReloadDelay = 5000
 // 同一次失败内核可能连打多行，10 秒内只提示一次，避免弹窗刷屏
 const tunFailureReportInterval = 10000
 const coreProcessNames = ['mihomo', 'mihomo-alpha', 'mihomo-smart'] as const
@@ -137,7 +142,6 @@ export function getCoreOperationPhase(): typeof coreOperationPhase {
 let pendingRestart: Promise<void> | null = null
 let cancelActiveStartup: ((reason: Error) => void) | null = null
 let automaticRestartController: AbortController | null = null
-let resumeReloadTimer: NodeJS.Timeout | null = null
 
 // 文件监听器
 let coreWatcher: ChokidarWatcher | null = null
@@ -1125,6 +1129,7 @@ async function cleanupStoppedCoreResources(): Promise<void> {
 
 export async function stopCore(force = false): Promise<void> {
   ensureCoreOperationAllowed()
+  cancelSystemResumeReload()
   cancelAutomaticRestart()
   return runCoreOperation(() => stopCoreInternal(force, true, true))
 }
@@ -1136,6 +1141,7 @@ export async function stopCore(force = false): Promise<void> {
 // Linux watchdog 也要留到确认退出之后再撤，否则最后一道兜底先于核心消失。
 export async function stopCoreForExit(): Promise<void> {
   coreOperationPhase = 'shutting-down'
+  cancelSystemResumeReload()
   cancelAutomaticRestart()
   stopSystemDNSMonitoring()
   await shutdownProtectedCore({
@@ -1173,8 +1179,12 @@ export async function prepareNetworkProtectionReload(runtime: IMihomoConfig): Pr
   const config = await getAppConfig()
   if (!config.networkProtection) return
   applyNetworkProtectionPolicy(runtime, config)
-  if (!child?.pid) throw new Error('No protected core is available for reload')
-  await armNetworkGuard(runtime, mihomoCorePath(config.core))
+  const corePid = child?.pid
+  if (!corePid) throw new Error('No protected core is available for reload')
+  await armNetworkGuard(runtime, mihomoCorePath(config.core), {
+    closeOldPublic: false,
+    liveCorePid: corePid
+  })
 }
 
 export async function commitNetworkProtectionReload(
@@ -1248,6 +1258,7 @@ async function restartCoreAfterUnexpectedExit(): Promise<void> {
 
 export function restartCore(forceStop = false): Promise<void> {
   ensureCoreOperationAllowed()
+  cancelSystemResumeReload()
   return trackCoreRestart(() => restartCoreOnce(forceStop))
 }
 
@@ -1257,31 +1268,50 @@ export function restartCore(forceStop = false): Promise<void> {
 // 那条路径走的就是 mihomoHotReloadConfig ——内核侧 executor.ApplyConfig 会重跑
 // updateDNS / updateTun / updateIPTables 并 resolver.ResetConnection()，规则随之重建。
 // 这里在 resume 后自动做同一件事，省去用户手动开关。
-async function reloadCoreAfterResume(): Promise<void> {
-  if (!hasCoreProcess()) return
-  const { tun } = await getControledMihomoConfig()
-  if (!tun?.enable) return
-
-  await mihomoHotReloadConfig()
-  managerLogger.info('Reloaded core config after system resume')
-}
+const resumeReloadCoordinator = new ResumeReloadCoordinator({
+  hasCoreProcess,
+  isTunEnabled: async () => {
+    const appConfig = await getAppConfig()
+    if (appConfig.operationMode === 'simple') {
+      return Boolean((await getRuntimeConfig()).tun?.enable)
+    }
+    return Boolean((await getControledMihomoConfig()).tun?.enable)
+  },
+  isNetworkProtectionEnabled: async () => {
+    const appConfig = await getAppConfig()
+    return appConfig.networkProtection === true
+  },
+  reloadConfig: () => mihomoHotReloadConfig(),
+  inspectGuard: async () => {
+    if (!['darwin', 'win32'].includes(process.platform)) return true
+    const corePid = getCurrentCorePID()
+    if (!corePid) return false
+    const status = await inspectNetworkGuard()
+    return Boolean(
+      status.active &&
+      status.corePid === corePid &&
+      status.trafficLease !== false &&
+      status.coreAlive !== false
+    )
+  },
+  restartCoreProtected: () => trackCoreRestart(() => restartCoreOnce(true)),
+  notifyStateChanged: () => {
+    mainWindow?.webContents.send('appConfigUpdated')
+  },
+  onLog: (level, message, detail) => {
+    if (detail !== undefined) managerLogger[level](message, detail)
+    else managerLogger[level](message)
+  }
+})
 
 export function handleSystemResume(): void {
-  if (resumeReloadTimer) clearTimeout(resumeReloadTimer)
   // 唤醒瞬间物理网卡通常还没重新连上，auto-detect-interface 会认到错误的出口，
   // 等一小会儿再重载。
-  resumeReloadTimer = setTimeout(() => {
-    resumeReloadTimer = null
-    reloadCoreAfterResume().catch((error) => {
-      managerLogger.warn('Failed to reload core config after system resume', error)
-    })
-  }, resumeReloadDelay)
+  resumeReloadCoordinator.schedule()
 }
 
 export function cancelSystemResumeReload(): void {
-  if (!resumeReloadTimer) return
-  clearTimeout(resumeReloadTimer)
-  resumeReloadTimer = null
+  resumeReloadCoordinator.cancel()
 }
 
 // 保持核心运行

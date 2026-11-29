@@ -682,7 +682,10 @@ private func operate(_ action: String, uid: UInt32, caller: proc_bsdinfo?, coreP
                     boot: boot, desired: true, token: saved?.boot == boot ? try saved.flatMap { try recoverToken($0, from: currentReferences()) } : nil)
   state.dnsLease = dnsLease(saved); state.trafficLease = true; state.tunDevice = tunDevice; state.tunAllowed = action == "traffic-start"
   state.trafficGid = identity.gid; state.trafficRules = expected; state.trafficConfirmed = false
-  try prepareReference(store, state: &state)
+  // Only persist pre-PF journal state when we still need to acquire a new PF reference token.
+  // Keeping an already-confirmed state on disk until PF readback/audit succeeds avoids poisoning
+  // continuous proof on transient timeouts.
+  if state.token == nil { try prepareReference(store, state: &state) }
   _ = try checked(["-a", anchor(uid), "-f", "-"], input: source)
   try require(try verifiedTrafficReadback(state, uid: uid, boot: boot, identity: identity), "Traffic PF readback did not confirm the fixed protected rules")
   if !continuous {

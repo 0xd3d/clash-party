@@ -104,6 +104,44 @@ describe('independent traffic protection session', () => {
     await expect(guard.release()).rejects.toThrow('incomplete')
     expect(guard.enabled).toBe(true)
   })
+  it('skips macOS traffic-arm during live reload when the active core and TUN already match', async () => {
+    const native = adapter()
+    vi.mocked(native.bind).mockResolvedValue({
+      active: true,
+      corePid: 42,
+      coreAlive: true,
+      tunName: 'utun1500'
+    })
+    vi.mocked(native.inspect).mockResolvedValue({
+      active: true,
+      corePid: 42,
+      coreAlive: true,
+      trafficLease: true,
+      tunDevice: 'utun1500'
+    })
+    const guard = new NetworkGuardSession(native, 'darwin')
+    await guard.arm('/core', 'utun1500')
+    await guard.bind('/core', 42, 'utun1500')
+    vi.mocked(native.arm).mockClear()
+    await guard.arm('/core', 'utun1500', { closeOldPublic: false, liveCorePid: 42 })
+    expect(native.inspect).toHaveBeenCalledOnce()
+    expect(native.arm).not.toHaveBeenCalled()
+    await guard.bind('/core', 42, 'utun1500')
+    expect(native.bind).toHaveBeenCalledTimes(2)
+  })
+  it('re-arms without closing old public states when live macOS guard inspection is unconfirmed', async () => {
+    const native = adapter()
+    vi.mocked(native.inspect).mockResolvedValue({
+      active: false,
+      corePid: null,
+      trafficLease: false
+    })
+    const guard = new NetworkGuardSession(native, 'darwin')
+    await guard.arm('/core', 'utun1500')
+    vi.mocked(native.arm).mockClear()
+    await guard.arm('/core', 'utun1500', { closeOldPublic: false, liveCorePid: 42 })
+    expect(native.arm).toHaveBeenCalledWith('/core', 'utun1500', { closeOldPublic: false })
+  })
 })
 describe('native traffic status validation', () => {
   it('requires protocol identity and a valid Windows core lifetime field', () => {

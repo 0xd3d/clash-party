@@ -18,8 +18,17 @@ export type NetworkGuardStatus = {
   reason?: string
   filterCount?: number
 }
+export type ArmNetworkGuardOptions = {
+  closeOldPublic?: boolean
+  liveCorePid?: number
+}
+
 export interface NetworkGuardAdapter {
-  arm(corePath: string, device: string): Promise<NetworkGuardStatus>
+  arm(
+    corePath: string,
+    device: string,
+    options?: { closeOldPublic?: boolean }
+  ): Promise<NetworkGuardStatus>
   bind(corePath: string, corePid: number, device: string): Promise<NetworkGuardStatus>
   inspect(): Promise<NetworkGuardStatus>
   release(): Promise<NetworkGuardStatus>
@@ -125,10 +134,11 @@ export async function armWindowsNetworkGuard(
 }
 
 const nativeAdapter: NetworkGuardAdapter = {
-  async arm(corePath, device) {
-    return process.platform === 'darwin'
-      ? invoke(['traffic-arm', device, '--close-old-public'])
-      : armWindowsNetworkGuard(corePath, device)
+  async arm(corePath, device, options) {
+    if (process.platform !== 'darwin') return armWindowsNetworkGuard(corePath, device)
+    const args = ['traffic-arm', device]
+    if (options?.closeOldPublic !== false) args.push('--close-old-public')
+    return invoke(args)
   },
   async bind(corePath, corePid, device) {
     return process.platform === 'darwin'
@@ -156,7 +166,10 @@ export class NetworkGuardSession {
   private tail: Promise<unknown> = Promise.resolve()
   private generation = 0
   private requested = false
-  constructor(private readonly adapter: NetworkGuardAdapter) {}
+  constructor(
+    private readonly adapter: NetworkGuardAdapter,
+    private readonly platform: NodeJS.Platform = process.platform
+  ) {}
   private queue<T>(operation: () => Promise<T>): Promise<T> {
     const next = this.tail.then(operation)
     this.tail = next.catch(() => undefined)
@@ -165,13 +178,35 @@ export class NetworkGuardSession {
   get enabled(): boolean {
     return this.requested
   }
-  arm(corePath: string, device: string): Promise<void> {
+  arm(corePath: string, device: string, options: ArmNetworkGuardOptions = {}): Promise<void> {
     const generation = ++this.generation
+    const wasRequested = this.requested
     this.requested = true
     return this.queue(async () => {
       if (generation !== this.generation) throw new Error('Network guard start was cancelled')
       this.requested = true
-      const state = await this.adapter.arm(corePath, device)
+      if (wasRequested && options.liveCorePid !== undefined && this.platform === 'darwin') {
+        try {
+          const current = await this.adapter.inspect()
+          if (generation !== this.generation) throw new Error('Network guard start was cancelled')
+          if (
+            current.active &&
+            current.trafficLease !== false &&
+            current.corePid === options.liveCorePid &&
+            current.coreAlive !== false &&
+            (current.tunName ?? current.tunDevice) === device
+          ) {
+            return
+          }
+        } catch (error) {
+          if (error instanceof Error && error.message === 'Network guard start was cancelled')
+            throw error
+          // Fall through to re-arm without --close-old-public when live status is unconfirmed.
+        }
+      }
+      const state = await this.adapter.arm(corePath, device, {
+        closeOldPublic: options.closeOldPublic
+      })
       if (!state.active || state.trafficLease === false)
         throw new Error(state.reason || 'Network guard could not establish a blocking lease')
       if (generation !== this.generation) throw new Error('Network guard start was cancelled')
@@ -212,13 +247,17 @@ export class NetworkGuardSession {
 }
 
 const session = new NetworkGuardSession(nativeAdapter)
-export function armNetworkGuard(runtime: Partial<IMihomoConfig>, corePath: string): Promise<void> {
+export function armNetworkGuard(
+  runtime: Partial<IMihomoConfig>,
+  corePath: string,
+  options?: ArmNetworkGuardOptions
+): Promise<void> {
   if (!['darwin', 'win32'].includes(process.platform))
     return Promise.reject(new Error('Network guard requires macOS or Windows'))
   const device = runtime.tun?.device?.trim()
   if (!device || runtime.tun?.enable !== true)
     return Promise.reject(new Error('Network guard requires a named, enabled virtual TUN'))
-  return session.arm(corePath, device)
+  return session.arm(corePath, device, options)
 }
 export async function bindNetworkGuard(
   runtime: Partial<IMihomoConfig>,
