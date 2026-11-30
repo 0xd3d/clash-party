@@ -147,14 +147,11 @@ export function auditPrivacyConfig(
   )
 
   const hijack = strings(tun?.['dns-hijack']).map((entry) => entry.trim().toLowerCase())
-  add(
-    'dnsHijackUdp',
-    hijack.some((entry) => /^(udp:\/\/)?(any|0\.0\.0\.0):53$/.test(entry)) ? 'pass' : 'warning'
-  )
-  add(
-    'dnsHijackTcp',
-    hijack.some((entry) => /^tcp:\/\/(any|0\.0\.0\.0):53$/.test(entry)) ? 'pass' : 'warning'
-  )
+  const ipv6Enabled = profile.ipv6 === true
+  const udpHijackPattern = ipv6Enabled ? /^(udp:\/\/)?any:53$/ : /^(udp:\/\/)?(any|0\.0\.0\.0):53$/
+  const tcpHijackPattern = ipv6Enabled ? /^tcp:\/\/any:53$/ : /^tcp:\/\/(any|0\.0\.0\.0):53$/
+  add('dnsHijackUdp', hijack.some((entry) => udpHijackPattern.test(entry)) ? 'pass' : 'warning')
+  add('dnsHijackTcp', hijack.some((entry) => tcpHijackPattern.test(entry)) ? 'pass' : 'warning')
   if (platform === 'win32') {
     add('windowsRouting', 'info')
     const mode = tun?.['dns-mode'] || (tun?.['auto-route'] ? 'hijack' : 'disabled')
@@ -219,7 +216,7 @@ export function auditPrivacyConfig(
   if (upstreams.length === 0) {
     add('dnsUpstreamsMissing', 'warning')
   } else {
-    const encrypted = upstreams.filter((server) => /^(https|tls|quic):\/\//i.test(server.trim()))
+    const encrypted = upstreams.filter((server) => /^(https|tls|quic|h3):\/\//i.test(server.trim()))
     add('dnsEncrypted', encrypted.length === upstreams.length ? 'pass' : 'warning')
     const explicitProxyCount = upstreams.filter((server) => {
       const outbound = dnsOutbound(server)
@@ -233,7 +230,10 @@ export function auditPrivacyConfig(
     }).length
     add('dnsProxyOutbound', explicitProxyCount === upstreams.length ? 'pass' : 'warning')
   }
-  if (dns?.['respect-rules'] || upstreams.some((server) => dnsOutbound(server) === 'RULES')) {
+  if (
+    dns?.['respect-rules'] ||
+    upstreams.some((server) => dnsOutbound(server)?.toUpperCase() === 'RULES')
+  ) {
     add('dnsRuleRouting', 'info')
     if (strings(dns?.['proxy-server-nameserver']).length === 0) add('dnsBootstrap', 'warning')
   }
@@ -242,7 +242,7 @@ export function auditPrivacyConfig(
     ...strings(dns?.['proxy-server-nameserver']),
     ...strings(dns?.['direct-nameserver'])
   ]
-  if (auxiliaryUpstreams.some((server) => !/^(https|tls|quic):\/\//i.test(server.trim()))) {
+  if (auxiliaryUpstreams.some((server) => !/^(https|tls|quic|h3):\/\//i.test(server.trim()))) {
     add('dnsAuxiliary', 'warning')
   }
   const policyCount = Object.keys(dns?.['nameserver-policy'] ?? {}).length

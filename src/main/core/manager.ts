@@ -574,13 +574,13 @@ async function prepareCore(
     tun = simpleRuntime.tun
   }
   await requireWindowsTunPrivileges(runtimeConfig)
-  if (networkProtection) await armNetworkGuard(runtimeConfig, mihomoCorePath(core))
-  // Only stop an existing bundled core after the next protected configuration is eligible.
-  await stopPidFileCore()
   const ageSecretKey = (await getProfileItem(current))?.ageSecretKey || ''
   if (testProfileOnStart) {
     await checkProfile(current, core, diffWorkDir, ageSecretKey)
   }
+  if (networkProtection) await armNetworkGuard(runtimeConfig, mihomoCorePath(core))
+  // Only stop an existing bundled core after the next protected configuration is eligible.
+  await stopPidFileCore()
   if (!skipStop && hasCoreProcess()) {
     await stopCoreInternal(forceStop)
   }

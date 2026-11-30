@@ -532,6 +532,12 @@ export const mihomoHotReloadConfig = async (): Promise<void> => {
     mihomoApiLogger.warn('Failed to sync DNS override state after hot reload', error)
   }
   try {
+    const { syncBootLeakPolicy } = await import('./macBootLeakGuard')
+    await syncBootLeakPolicy()
+  } catch (error) {
+    mihomoApiLogger.warn('Failed to sync macOS boot leak policy after hot reload', error)
+  }
+  try {
     const { scheduleRuntimeConfigUpload } = await import('../resolve/gistApi')
     scheduleRuntimeConfigUpload()
   } catch (error) {

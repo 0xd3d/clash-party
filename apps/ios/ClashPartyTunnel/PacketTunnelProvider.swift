@@ -87,9 +87,10 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
       startupHealthSampling = false
       providerHealthTimer?.schedule(deadline: .now() + .seconds(15), repeating: .seconds(15), leeway: .seconds(3))
     }
-    // Startup sampling is frequent; persist only lifecycle events, meaningful
-    // new peaks or one-second checkpoints to keep file I/O bounded.
-    if event != nil || now.timeIntervalSince(lastHealthWriteAt) >= 1
+    // Startup sampling is frequent; once settled, persist lifecycle events,
+    // meaningful new peaks, or 60-second checkpoints to keep flash I/O bounded.
+    let minWriteInterval: TimeInterval = startupHealthSampling ? 1 : 60
+    if event != nil || now.timeIntervalSince(lastHealthWriteAt) >= minWriteInterval
       || (record.peakPhysFootprintBytes ?? 0) > previousPeak + 1024 * 1024 {
       try? store.write(record)
       lastHealthWriteAt = now
@@ -1012,10 +1013,17 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
     let timer = DispatchSource.makeTimerSource(queue: startupPhaseQueue)
     timer.schedule(deadline: .now() + .seconds(1), repeating: .seconds(1), leeway: .milliseconds(200))
     timer.setEventHandler { [weak self] in
-      guard let self, self.isCurrentStartup(identity), self.isCurrentRuntimeHealthMonitor(monitorIdentity), !MihomoCoreFFI.isRunning() else { return }
+      guard let self, self.isCurrentStartup(identity), self.isCurrentRuntimeHealthMonitor(monitorIdentity) else { return }
+      // While the runtime is still warming providers, isRunning() may legitimately
+      // remain false until runtime.start() finishes; do not falsely kill a healthy boot.
+      if MihomoCoreFFI.isRunning() || MihomoCoreFFI.startupPhase() == "warmingProviders" { return }
       guard self.stopRuntimeHealthMonitor(if: monitorIdentity) else { return }
       self.runtimeBootstrapQueue.async { [weak self] in
         guard let self, self.isCurrentStartup(identity) else { return }
+        if MihomoCoreFFI.isRunning() {
+          self.startRuntimeHealthMonitor()
+          return
+        }
         let reason = MihomoCoreFFI.lastStartupError() ?? "The embedded core stopped unexpectedly; captured traffic remains blocked until you stop and reconnect the VPN."
         self.handleRuntimeBootstrapFailure(PacketTunnelError.startupTimedOut(phase: "runtimeStopped", reason: reason), phase: "runtimeStopped", reason: reason)
       }

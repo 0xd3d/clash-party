@@ -248,4 +248,32 @@ describe('Windows independent helper startup', () => {
     )
     expect(call.mock.calls.map(([args]) => args[0])).toEqual(['status', 'arm'])
   })
+  it('skips re-arming on Windows hot reload when the live core and TUN lease already match', async () => {
+    const adapter = {
+      arm: vi.fn().mockResolvedValue({ active: true, corePid: null, trafficLease: true }),
+      bind: vi.fn().mockResolvedValue({
+        active: true,
+        corePid: 42,
+        coreAlive: true,
+        corePath: 'C:\\mihomo.exe',
+        tunName: 'Mihomo',
+        trafficLease: true
+      }),
+      inspect: vi.fn().mockResolvedValue({
+        active: true,
+        corePid: 42,
+        coreAlive: true,
+        corePath: 'C:\\mihomo.exe',
+        tunName: 'Mihomo',
+        trafficLease: true
+      }),
+      release: vi.fn().mockResolvedValue({ active: false, corePid: null, trafficLease: false })
+    }
+    const session = new NetworkGuardSession(adapter, 'win32')
+    await session.arm('C:\\mihomo.exe', 'Mihomo')
+    await session.bind('C:\\mihomo.exe', 42, 'Mihomo')
+    await session.arm('C:\\mihomo.exe', 'Mihomo', { liveCorePid: 42 })
+    expect(adapter.arm).toHaveBeenCalledTimes(1)
+    expect(adapter.inspect).toHaveBeenCalledTimes(1)
+  })
 })

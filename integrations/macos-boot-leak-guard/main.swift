@@ -14,6 +14,7 @@ private struct GuardState: Codable {
   var armed = false
   var boot = ""
   var token: String?
+  var rules: String?
 }
 
 private struct CommandResult { let code: Int32; let output: String; let errors: String }
@@ -51,23 +52,44 @@ private func run(_ executable: String, _ arguments: [String], input: String? = n
   guard posix_spawn(&pid, executable, &actions, nil, &argv, &environment) == 0 else {
     throw NSError(domain: "BootLeak", code: 1, userInfo: [NSLocalizedDescriptionKey: "Cannot spawn utility"])
   }
-  close(stdinPipe[0])
+  close(stdinPipe[0]); stdinPipe[0] = -1
   if let input {
     let bytes = Array(input.utf8)
     _ = write(stdinPipe[1], bytes, bytes.count)
   }
-  close(stdinPipe[1])
-  close(out[1]); close(err[1])
+  close(stdinPipe[1]); stdinPipe[1] = -1
+  close(out[1]); out[1] = -1
+  close(err[1]); err[1] = -1
   var outData = Data(), errData = Data(), status: Int32 = 0
-  while waitpid(pid, &status, 0) != pid { usleep(1_000) }
-  for (index, fd) in [out[0], err[0]].enumerated() {
-    var chunk = [UInt8](repeating: 0, count: 8192)
-    while true {
-      let count = read(fd, &chunk, chunk.count)
-      if count <= 0 { break }
-      if index == 0 { outData.append(contentsOf: chunk.prefix(count)) }
-      else { errData.append(contentsOf: chunk.prefix(count)) }
+  var openOut = out[0], openErr = err[0]
+  var chunk = [UInt8](repeating: 0, count: 8192)
+  while openOut >= 0 || openErr >= 0 {
+    var pfds = [pollfd]()
+    if openOut >= 0 { pfds.append(pollfd(fd: openOut, events: Int16(POLLIN), revents: 0)) }
+    if openErr >= 0 { pfds.append(pollfd(fd: openErr, events: Int16(POLLIN), revents: 0)) }
+    let ready = poll(&pfds, nfds_t(pfds.count), 5_000)
+    if ready < 0 {
+      if errno == EINTR { continue }
+      break
     }
+    if ready == 0 { continue }
+    for pfd in pfds {
+      if (pfd.revents & Int16(POLLIN | POLLHUP | POLLERR | POLLNVAL)) != 0 {
+        let count = read(pfd.fd, &chunk, chunk.count)
+        if count > 0 {
+          if pfd.fd == openOut { outData.append(contentsOf: chunk.prefix(count)) }
+          else { errData.append(contentsOf: chunk.prefix(count)) }
+        } else {
+          if pfd.fd == openOut { openOut = -1 }
+          else { openErr = -1 }
+        }
+      }
+    }
+  }
+  while true {
+    let waited = waitpid(pid, &status, 0)
+    if waited == pid { break }
+    if waited < 0 && errno != EINTR { break }
   }
   let code = (status >> 8) & 0xff
   return CommandResult(
@@ -121,12 +143,11 @@ private func listNetworkServices() throws -> [String] {
   for line in result.output.split(separator: "\n") {
     let text = String(line)
     if text.hasPrefix("(") && text.contains(")") && !text.contains("Hardware Port:") {
+      if text.hasPrefix("(*)") { continue }
       guard let close = text.range(of: ") ") else { continue }
-      var service = String(text[close.upperBound...]).trimmingCharacters(in: .whitespaces)
-      if !service.isEmpty {
-        if service.hasPrefix("*") { service.removeFirst() }
-        service = service.trimmingCharacters(in: .whitespaces)
-        if service != "*" { services.append(service) }
+      let service = String(text[close.upperBound...]).trimmingCharacters(in: .whitespaces)
+      if !service.isEmpty && !service.hasPrefix("*") {
+        services.append(service)
       }
     }
   }
@@ -153,19 +174,41 @@ private func coreIsListening(_ policy: BootLeakPolicy) -> Bool {
 }
 
 private func arm(_ policy: BootLeakPolicy) throws {
+  let currentBoot = bootIdentifier()
+  var state = loadState()
+  if state.boot != currentBoot {
+    state.armed = false
+    state.token = nil
+    state.rules = nil
+    state.boot = currentBoot
+  }
   let source = bootLeakRuleSource(policy: policy)
   _ = try pfChecked(["-a", anchorName, "-f", "-"], input: source)
+  if state.token == nil {
+    let enableResult = try run(pfctl, ["-E"])
+    guard enableResult.code == 0 else {
+      throw NSError(domain: "BootLeak", code: 1, userInfo: [NSLocalizedDescriptionKey: String(enableResult.errors.prefix(300))])
+    }
+    state.token = parsePfEnableToken(enableResult.output) ?? parsePfEnableToken(enableResult.errors)
+  }
   applyLoopbackDNS()
-  var state = loadState()
   state.armed = true
-  state.boot = bootIdentifier()
+  state.boot = currentBoot
+  state.rules = source
   saveState(state)
 }
 
 private func disarmEgressDeny() throws {
-  _ = try? pfChecked(["-a", anchorName, "-F", "rules"])
+  let currentBoot = bootIdentifier()
   var state = loadState()
+  _ = try? pfChecked(["-a", anchorName, "-F", "rules"])
+  if state.boot == currentBoot, let token = state.token, !token.isEmpty {
+    _ = try? run(pfctl, ["-X", token])
+  }
   state.armed = false
+  state.boot = currentBoot
+  state.token = nil
+  state.rules = nil
   saveState(state)
 }
 
@@ -173,11 +216,20 @@ private func tick() {
   let policy = discoverPolicies()
   let listening = coreIsListening(policy)
   let armNow = shouldArmBootLeak(disabled: policy.disabled, coreListening: listening)
+  let currentBoot = bootIdentifier()
   let state = loadState()
+  let effectivelyArmed = state.armed && state.boot == currentBoot && state.token != nil
   do {
-    if armNow && !state.armed { try arm(policy) }
-    else if !armNow && state.armed { try disarmEgressDeny() }
-    else if armNow && state.armed { applyLoopbackDNS() }
+    if armNow {
+      let desiredRules = bootLeakRuleSource(policy: policy)
+      if !effectivelyArmed || state.rules != desiredRules {
+        try arm(policy)
+      } else {
+        applyLoopbackDNS()
+      }
+    } else if state.armed || state.token != nil {
+      try disarmEgressDeny()
+    }
   } catch {
     fputs("Boot leak guard tick failed: \(error)\n", stderr)
   }

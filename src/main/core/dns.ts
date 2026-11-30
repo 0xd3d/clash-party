@@ -306,7 +306,7 @@ async function synchronize(current: DNSSession): Promise<void> {
     await acquireMacDNSGuard(current.corePid)
     if (session !== current || !current.isCurrent() || current.runtime !== runtime) return
     current.guardArmed = true
-    current.signature = signature
+    current.signature = acquireOptions.onlyDevices ? null : signature
     current.lastError = null
     current.syncFailures = 0
     await notifyReady(current)

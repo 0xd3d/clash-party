@@ -274,4 +274,27 @@ describe('privacy configuration audit', () => {
     expect(finding(config, 'routeLocalExclusion')?.level).toBe('info')
     expect(finding(config, 'lanAccess')?.level).toBe('warning')
   })
+
+  it('requires any:53 DNS hijack when IPv6 is enabled and recognizes h3:// and case-insensitive RULES', () => {
+    const ipv4OnlyHijack = profile({
+      ipv6: true,
+      tun: { 'dns-hijack': ['0.0.0.0:53', 'tcp://0.0.0.0:53'] }
+    })
+    expect(finding(ipv4OnlyHijack, 'dnsHijackUdp')?.level).toBe('warning')
+    expect(finding(ipv4OnlyHijack, 'dnsHijackTcp')?.level).toBe('warning')
+
+    const anyHijack = profile({
+      ipv6: true,
+      tun: { 'dns-hijack': ['any:53', 'tcp://any:53'] },
+      dns: {
+        nameserver: ['h3://1.1.1.1/dns-query#rules'],
+        'proxy-server-nameserver': ['h3://1.12.12.12/dns-query#DIRECT']
+      }
+    })
+    expect(finding(anyHijack, 'dnsHijackUdp')?.level).toBe('pass')
+    expect(finding(anyHijack, 'dnsHijackTcp')?.level).toBe('pass')
+    expect(finding(anyHijack, 'dnsEncrypted')?.level).toBe('pass')
+    expect(finding(anyHijack, 'dnsAuxiliary')).toBeUndefined()
+    expect(finding(anyHijack, 'dnsRuleRouting')?.level).toBe('info')
+  })
 })

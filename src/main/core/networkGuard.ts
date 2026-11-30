@@ -168,7 +168,7 @@ export class NetworkGuardSession {
   private requested = false
   constructor(
     private readonly adapter: NetworkGuardAdapter,
-    private readonly platform: NodeJS.Platform = process.platform
+    _platform: NodeJS.Platform = process.platform
   ) {}
   private queue<T>(operation: () => Promise<T>): Promise<T> {
     const next = this.tail.then(operation)
@@ -185,7 +185,7 @@ export class NetworkGuardSession {
     return this.queue(async () => {
       if (generation !== this.generation) throw new Error('Network guard start was cancelled')
       this.requested = true
-      if (wasRequested && options.liveCorePid !== undefined && this.platform === 'darwin') {
+      if (wasRequested && options.liveCorePid !== undefined) {
         try {
           const current = await this.adapter.inspect()
           if (generation !== this.generation) throw new Error('Network guard start was cancelled')
@@ -267,7 +267,7 @@ export async function bindNetworkGuard(
   const deadline = Date.now() + 6000
   for (;;) {
     try {
-      await session.bind(corePath, corePid, runtime.tun?.device ?? '')
+      await session.bind(corePath, corePid, runtime.tun?.device?.trim() ?? '')
       return
     } catch (error) {
       if (Date.now() >= deadline) throw error

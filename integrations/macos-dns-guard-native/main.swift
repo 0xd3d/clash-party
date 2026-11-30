@@ -748,6 +748,9 @@ private func parseEndpoint(_ text: String, family: Int32? = nil, wildcard: Bool 
   if text.hasPrefix("["), let close = text.lastIndex(of: "]"), text.index(after: close) < text.endIndex, text[text.index(after: close)] == ":" {
     host = String(text[text.index(after: text.startIndex)..<close])
     rawPort = String(text[text.index(close, offsetBy: 2)...])
+  } else if text.hasSuffix("]"), let open = text.lastIndex(of: "["), open > text.startIndex {
+    host = String(text[..<open])
+    rawPort = String(text[text.index(after: open)..<text.index(before: text.endIndex)])
   } else if let delimiter = text.lastIndex(of: ":") {
     host = String(text[..<delimiter]); rawPort = String(text[text.index(after: delimiter)...])
   } else { return nil }
@@ -1228,6 +1231,8 @@ private func selfTest() throws {
   try require(!mayInheritTrafficProof(legacy, boot: "fixture", gid: 123456), "An explicitly released traffic lease cannot inherit proof")
   let stateRows = try trafficStates("all tcp 192.0.2.2:5000 -> 203.0.113.7:443 ESTABLISHED:ESTABLISHED\n")
   try require(stateRows.count == 1, "Numeric PF state fixture")
+  let ipv6StateRows = try trafficStates("all tcp fe80::1[54321] -> 2606:4700:4700::1111[443] ESTABLISHED:ESTABLISHED\n")
+  try require(ipv6StateRows.count == 1 && ipv6StateRows[0].first.family == AF_INET6 && ipv6StateRows[0].first.port == 54321 && ipv6StateRows[0].second.host == "2606:4700:4700::1111" && ipv6StateRows[0].second.port == 443, "macOS IPv6 host[port] PF state fixture")
   let socket = SocketRecord(pid: 101, fd: 7, proto: "tcp", local: stateRows[0].first, remote: stateRows[0].second)
   try require(permittedExistingState(stateRows[0], device: nil, core: 101, sockets: [socket], protectedFDs: [7], udpInventory: [], local: []), "Private-group core TCP state evidence")
   try require(!permittedExistingState(stateRows[0], device: nil, core: 101, sockets: [socket], protectedFDs: [], udpInventory: [], local: []), "A process PID alone is insufficient socket group evidence")

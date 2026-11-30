@@ -383,10 +383,12 @@ class Guard {
       tun.conditionValue.uint64 = &candidate.tun->luid.Value;
       add(layer, FWP_ACTION_PERMIT, 14, {tun}, ids);
     }
-    // LAN services are preserved, but a physical LAN resolver is not an exception to port 53.
-    auto dns = condition(FWPM_CONDITION_IP_REMOTE_PORT, FWP_UINT16);
-    dns.conditionValue.uint16 = 53;
-    add(layer, FWP_ACTION_BLOCK, 13, {dns}, ids);
+    // LAN services are preserved, but a physical LAN resolver is not an exception to port 53 or 853 (DoT).
+    for (UINT16 dnsPort : {UINT16(53), UINT16(853)}) {
+      auto dns = condition(FWPM_CONDITION_IP_REMOTE_PORT, FWP_UINT16);
+      dns.conditionValue.uint16 = dnsPort;
+      add(layer, FWP_ACTION_BLOCK, 13, {dns}, ids);
+    }
     if (!ipv6) {
       for (const auto& prefix : ng::LocalV4) {
         FWP_V4_ADDR_AND_MASK range{prefix.address, prefix.mask};
@@ -427,11 +429,16 @@ class Guard {
     add(layer, FWP_ACTION_BLOCK, 0, {}, ids);
   }
 
- public:
-  ~Guard() { if (engine_) FwpmEngineClose0(engine_); }
-  void replace(Candidate candidate) {
-    AppID app(candidate.corePath);
-    AppID dhcp(dhcpServicePath());
+ private:
+  void resetSession() noexcept {
+    if (engine_) {
+      FwpmEngineClose0(engine_);
+      engine_ = nullptr;
+    }
+    filters_.clear();
+    active_.reset();
+  }
+  void replaceOnce(Candidate& candidate, FWP_BYTE_BLOB* app, FWP_BYTE_BLOB* dhcp) {
     initialize();
     winCheck(FwpmTransactionBegin0(engine_, 0), "Begin WFP replacement");
     try {
@@ -442,22 +449,40 @@ class Guard {
         winCheck(FwpmFilterDeleteById0(engine_, id), "Delete owned filter in transaction");
       }
       std::vector<UINT64> replacement;
-      layerRules(FWPM_LAYER_ALE_AUTH_CONNECT_V4, false, candidate, app.value, dhcp.value, replacement);
-      layerRules(FWPM_LAYER_ALE_AUTH_CONNECT_V6, true, candidate, app.value, dhcp.value, replacement);
-      layerRules(FWPM_LAYER_ALE_AUTH_RECV_ACCEPT_V4, false, candidate, app.value, dhcp.value, replacement);
-      layerRules(FWPM_LAYER_ALE_AUTH_RECV_ACCEPT_V6, true, candidate, app.value, dhcp.value, replacement);
+      layerRules(FWPM_LAYER_ALE_AUTH_CONNECT_V4, false, candidate, app, dhcp, replacement);
+      layerRules(FWPM_LAYER_ALE_AUTH_CONNECT_V6, true, candidate, app, dhcp, replacement);
+      layerRules(FWPM_LAYER_ALE_AUTH_RECV_ACCEPT_V4, false, candidate, app, dhcp, replacement);
+      layerRules(FWPM_LAYER_ALE_AUTH_RECV_ACCEPT_V6, true, candidate, app, dhcp, replacement);
       winCheck(FwpmTransactionCommit0(engine_), "Commit WFP replacement");
       filters_ = std::move(replacement);
       active_ = std::move(candidate);
     } catch (...) { FwpmTransactionAbort0(engine_); throw; }
   }
-  void release() {
-    if (engine_) {
-      winCheck(FwpmEngineClose0(engine_), "Release owned dynamic WFP session");
-      engine_ = nullptr;
+
+ public:
+  ~Guard() { if (engine_) FwpmEngineClose0(engine_); }
+  void replace(Candidate candidate) {
+    AppID app(candidate.corePath);
+    AppID dhcp(dhcpServicePath());
+    const bool hadSession = engine_ != nullptr;
+    try {
+      replaceOnce(candidate, app.value, dhcp.value);
+    } catch (...) {
+      if (!hadSession) throw;
+      // BFE restart or external filter deletion invalidates the dynamic session handle;
+      // reset and re-establish a fresh WFP session once instead of permanently wedging.
+      resetSession();
+      replaceOnce(candidate, app.value, dhcp.value);
     }
+  }
+  void release() {
+    HANDLE engine = engine_;
+    engine_ = nullptr;
     filters_.clear();
     active_.reset();
+    if (engine) {
+      winCheck(FwpmEngineClose0(engine), "Release owned dynamic WFP session");
+    }
   }
   std::string status() const {
     // A BFE restart or an administrator removing our rules must not leave a stale active report.
@@ -548,7 +573,10 @@ void serve(const std::wstring& sid) {
       const auto request = ng::decode(bytes);
       if (request.operation == ng::Operation::Arm || request.operation == ng::Operation::Acquire)
         guard.replace(prepare(request, sid));
-      if (request.operation == ng::Operation::Release) { guard.release(); shouldExit = true; }
+      if (request.operation == ng::Operation::Release) {
+        shouldExit = true;
+        guard.release();
+      }
       response = "0" + guard.status();
     } catch (const std::exception& error) {
       response = "1" + errorJson(error);

@@ -32,12 +32,22 @@ export async function buildBootLeakPolicySnapshot(): Promise<BootLeakPolicySnaps
     getControledMihomoConfig(),
     getRuntimeConfig()
   ])
-  const mixedPort = controlled['mixed-port'] ?? DEFAULT_MIHOMO_PORTS.mixed
-  const dnsSection = controlled.dns
-  const dnsListen =
-    typeof dnsSection === 'object' && dnsSection && typeof dnsSection.listen === 'string'
-      ? dnsSection.listen.split(':').pop()
-      : undefined
+  const mixedPort =
+    (typeof runtime['mixed-port'] === 'number' && runtime['mixed-port'] > 0
+      ? runtime['mixed-port']
+      : undefined) ??
+    controlled['mixed-port'] ??
+    DEFAULT_MIHOMO_PORTS.mixed
+  const runtimeDns = runtime.dns
+  const controlledDns = controlled.dns
+  const rawListen =
+    (typeof runtimeDns === 'object' && runtimeDns && typeof runtimeDns.listen === 'string'
+      ? runtimeDns.listen
+      : undefined) ??
+    (typeof controlledDns === 'object' && controlledDns && typeof controlledDns.listen === 'string'
+      ? controlledDns.listen
+      : undefined)
+  const dnsListen = rawListen ? rawListen.split(':').pop() : undefined
   const dnsListenPort = dnsListen && /^\d+$/.test(dnsListen) ? Number(dnsListen) : 1053
   const proxies = Array.isArray(runtime.proxies) ? runtime.proxies : []
   return {

@@ -238,7 +238,10 @@ public struct CompatibilityService {
 
   public func buildRuntimeConfig(from input: CompatibilityInput) -> String {
     let config = buildIOSRuntimeConfig(from: input)
-    let routed = (try? RoutingPolicyService.rewrite(config, policy: RoutingPolicyService.preference(in: input.appConfigJson))) ?? config
+    let routed =
+      (try? RoutingPolicyService.rewrite(config, policy: RoutingPolicyService.preference(in: input.appConfigJson)))
+      ?? (try? RoutingPolicyService.rewrite(config, policy: .profile))
+      ?? config
     return securingDefaultDNSUpstreams(in: routed)
   }
 

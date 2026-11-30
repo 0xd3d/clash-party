@@ -50,6 +50,7 @@ func normalizedProxyServers(_ values: [String]) -> [String] {
 func bootLeakRuleSource(policy: BootLeakPolicy) -> String {
   var rules = ""
   rules += "pass quick on lo0 all no state\n"
+  rules += "block drop out quick on ! lo0 proto { udp, tcp } to any port 53 no state\n"
   rules += "pass out quick from any to { \(privateNetworks.joined(separator: ", ")) } no state\n"
   rules += "pass in quick from { \(privateNetworks.joined(separator: ", ")) } to any no state\n"
   rules += "pass out quick inet proto udp from any port 68 to any port 67 no state\n"
@@ -63,12 +64,25 @@ func bootLeakRuleSource(policy: BootLeakPolicy) -> String {
     var v4 = in_addr(), v6 = in6_addr()
     if host.withCString({ inet_pton(AF_INET, $0, &v4) }) == 1 {
       rules += "pass out quick from any to \(host) no state\n"
+      rules += "pass in quick from \(host) to any no state\n"
     } else if host.withCString({ inet_pton(AF_INET6, $0, &v6) }) == 1 {
       rules += "pass out quick from any to { \(host) } no state\n"
+      rules += "pass in quick from { \(host) } to any no state\n"
     }
   }
   rules += "block drop quick all label \"ClashPartyBootLeak\"\n"
   return rules
+}
+
+func parsePfEnableToken(_ text: String) -> String? {
+  for line in text.split(whereSeparator: \.isNewline) {
+    let trimmed = line.trimmingCharacters(in: .whitespacesAndNewlines)
+    if let range = trimmed.range(of: "Token :") {
+      let token = trimmed[range.upperBound...].trimmingCharacters(in: .whitespacesAndNewlines)
+      if !token.isEmpty { return token }
+    }
+  }
+  return nil
 }
 
 func parseBootLeakPolicyData(_ data: Data) throws -> BootLeakPolicy {
@@ -137,7 +151,17 @@ func policySelfTest() throws {
   try require(!shouldArmBootLeak(disabled: true, coreListening: false), "respect disable")
   try require(normalizedProxyServers(["210.126.232.127", "210.126.232.127", "domain"]).count == 1, "normalize proxy ips")
   let rules = bootLeakRuleSource(policy: BootLeakPolicy(proxyServers: ["210.126.232.127"]))
-  try require(rules.contains("210.126.232.127") && rules.contains("block drop quick all"), "allowlist + deny")
+  try require(
+    rules.contains("block drop out quick on ! lo0 proto { udp, tcp } to any port 53 no state")
+      && rules.contains("pass out quick from any to 210.126.232.127 no state")
+      && rules.contains("pass in quick from 210.126.232.127 to any no state")
+      && rules.contains("block drop quick all"),
+    "allowlist + inbound proxy + port 53 block + deny"
+  )
+  try require(
+    parsePfEnableToken("pf enabled\nToken : 12345678901234567890\n") == "12345678901234567890",
+    "parse pfctl -E token"
+  )
   try require(!bootLeakRuleSource(policy: BootLeakPolicy()).contains("210.126."), "empty proxy list")
   let merged = mergedBootLeakPolicy(from: [
     ("/a", BootLeakPolicy(proxyServers: ["210.126.232.127"])),
