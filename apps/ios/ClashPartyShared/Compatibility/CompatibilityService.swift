@@ -545,7 +545,7 @@ public struct CompatibilityService {
   /// A DNS adapter must remain proxied for every selectable member. Binding to
   /// a group that contains DIRECT would otherwise turn a later selection into
   /// a provider-originated DNS bypass, outside includeAllNetworks capture.
-  public static let supportedProxyTransports: Set<String> = ["ss", "ssr", "socks5", "http", "vmess", "vless", "snell", "trojan", "hysteria", "wireguard", "tuic"]
+  public static let supportedProxyTransports: Set<String> = ["ss", "ssr", "socks5", "http", "vmess", "vless", "snell", "trojan", "hysteria", "hysteria2", "wireguard", "tuic"]
 
   public func protectedDNSProxyTarget(in yaml: String) -> String? {
     let records = extractProxyNodes(from: yaml)
