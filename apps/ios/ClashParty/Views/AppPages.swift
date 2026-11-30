@@ -19,6 +19,7 @@ struct OverviewPage: View {
         title: DisplayValue.connectionState(presentation.state.runtimeState),
         subtitle: heroStatusSubtitle,
         state: presentation.state.runtimeState,
+        modeLabel: DisplayValue.mode(presentation.state.runtimeMode),
         primaryTitle: primaryHeroActionTitle,
         primaryIcon: primaryHeroActionIcon,
         primaryDisabled: presentation.state.tunnelControlsDisabled
@@ -89,84 +90,40 @@ struct OverviewPage: View {
         TrafficReadinessBanner(readiness: presentation.state.trafficReadiness)
       }
 
-      if !presentation.state.hasProxyNodes,
-         let lastRemoteImportSource = presentation.state.lastRemoteImportSource {
-        AppSurface(
-          title: L10n.string("overview.onboarding.title", "Start by importing a subscription"),
-          subtitle: L10n.string(
-            "overview.onboarding.subtitle",
-            "Paste a URL or import a local profile bundle. The imported profile becomes the current workspace automatically."
-          )
-        ) {
-          ValueRow(
-            title: L10n.string("profiles.current.last_remote", "Last Remote Import"),
-            value: lastRemoteImportSource
+      AppGroupedList {
+        Button {
+          onOpenProxies?()
+        } label: {
+          AppNavigationListRow(
+            title: L10n.string("overview.connect.node", "Selected Node"),
+            subtitle: activeProxySummary,
+            icon: "location.fill",
+            tint: AppPalette.success
           )
         }
+        .buttonStyle(.plain)
+
+        AppListDivider(leadingInset: 60)
+
+        Button {
+          onOpenProfiles?()
+        } label: {
+          AppNavigationListRow(
+            title: L10n.string("overview.connect.profile", "Current Profile"),
+            subtitle: currentProfileSummary,
+            icon: "rectangle.stack.fill",
+            tint: AppPalette.warning
+          )
+        }
+        .buttonStyle(.plain)
       }
 
-      AppSurface(
-        title: L10n.string("overview.plan.title", "Connection Plan"),
-        subtitle: L10n.string(
-          "overview.plan.subtitle",
-          "Check the selected node, profile, and startup phase before you connect."
-        )
-      ) {
-        VStack(alignment: .leading, spacing: 14) {
-          LazyVGrid(columns: statusColumns, spacing: 10) {
-            StatusInfoChip(
-              title: L10n.string("overview.connect.node", "Selected Node"),
-              value: activeProxySummary,
-              icon: "location.fill",
-              tint: AppPalette.success
-            )
-            StatusInfoChip(
-              title: L10n.string("runtime.summary.mode", "Mode"),
-              value: DisplayValue.mode(presentation.state.runtimeMode),
-              icon: "switch.2",
-              tint: AppPalette.accent
-            )
-            StatusInfoChip(
-              title: L10n.string("overview.connect.profile", "Current Profile"),
-              value: currentProfileSummary,
-              icon: "rectangle.stack.fill",
-              tint: AppPalette.warning
-            )
-            StatusInfoChip(
-              title: L10n.string("overview.connect.phase", "Startup Phase"),
-              value: runtimePhaseSummary,
-              icon: "waveform.path.ecg",
-              tint: runtimePhaseTint
-            )
-          }
-
-          if !planStartupMessage.isEmpty {
-            Text(planStartupMessage)
-              .font(.footnote)
-              .foregroundStyle(.secondary)
-              .frame(maxWidth: .infinity, alignment: .leading)
-          }
-
-          LazyVGrid(columns: primaryActionColumns, spacing: 12) {
-            PhoneQuickAction(
-              title: L10n.string("action.import_config", "Import Subscription"),
-              subtitle: L10n.string("overview.controls.import_subtitle", "Paste a URL, update the active profile, or manage saved bundles."),
-              icon: "square.and.arrow.down",
-              tint: AppPalette.accent
-            ) {
-              onOpenProfiles?()
-            }
-
-            PhoneQuickAction(
-              title: L10n.string("nav.nodes", "Switch Node"),
-              subtitle: L10n.string("overview.shortcuts.proxies", "Open proxy groups and pin a better route."),
-              icon: "point.3.connected.trianglepath.dotted",
-              tint: AppPalette.success
-            ) {
-              onOpenProxies?()
-            }
-          }
-        }
+      if !planStartupMessage.isEmpty {
+        Text(planStartupMessage)
+          .font(.footnote)
+          .foregroundStyle(.secondary)
+          .padding(.horizontal, 6)
+          .frame(maxWidth: .infinity, alignment: .leading)
       }
 
       if let lastError = presentation.state.lastError {
@@ -221,10 +178,9 @@ struct OverviewPage: View {
       }
 
       AppSurface(
-        title: L10n.string("overview.metrics.title", "Tunnel Health"),
-        subtitle: L10n.string("overview.metrics.subtitle", "Live VPN, data-plane, DNS, and traffic signals.")
+        title: L10n.string("overview.metrics.title", "Tunnel Health")
       ) {
-        LazyVGrid(columns: metricColumns, spacing: 12) {
+        LazyVGrid(columns: metricColumns, spacing: 10) {
           PhoneStatChip(
             title: L10n.string("runtime.summary.vpn", "VPN"),
             value: vpnSummary,
@@ -251,43 +207,13 @@ struct OverviewPage: View {
           )
         }
       }
-
-      AppSurface(
-        title: L10n.string("overview.shortcuts.title", "Runtime Tools"),
-        subtitle: L10n.string(
-          "overview.shortcuts.subtitle",
-          "Open deeper diagnostics when DNS, routing, or profile state needs attention."
-        )
-      ) {
-        AppGroupedList {
-          let shortcuts = overviewShortcuts
-          let lastShortcutID = shortcuts.last?.id
-          ForEach(shortcuts) { shortcut in
-            Button(action: shortcut.action) {
-              AppNavigationListRow(title: shortcut.title, subtitle: shortcut.subtitle, icon: shortcut.icon)
-            }
-            .buttonStyle(.plain)
-            if shortcut.id != lastShortcutID {
-              AppListDivider(leadingInset: 60)
-            }
-          }
-        }
-      }
     }
     .navigationTitle(L10n.string("nav.home", "Home"))
     .navigationBarTitleDisplayMode(.inline)
   }
 
   private var metricColumns: [GridItem] {
-    layoutMetrics.flexibleColumns(minimum: 168, maximumCount: 2, spacing: 12, inSurface: true)
-  }
-
-  private var statusColumns: [GridItem] {
-    layoutMetrics.adaptiveColumns(minimum: layoutMetrics.isNarrowPhone ? 132 : 154, spacing: 10)
-  }
-
-  private var primaryActionColumns: [GridItem] {
-    layoutMetrics.flexibleColumns(minimum: 260, maximumCount: 2, spacing: 12, inSurface: true)
+    layoutMetrics.flexibleColumns(minimum: 150, maximumCount: 2, spacing: 10, inSurface: true)
   }
 
   private struct OverviewShortcut: Identifiable {

@@ -477,6 +477,7 @@ struct PhoneStatusHero: View {
   let title: String
   let subtitle: String
   let state: RuntimeConnectionState
+  var modeLabel: String? = nil
   let primaryTitle: String
   let primaryIcon: String
   let primaryDisabled: Bool
@@ -484,21 +485,43 @@ struct PhoneStatusHero: View {
 
   var body: some View {
     VStack(alignment: .leading, spacing: 18) {
-      HStack(alignment: .top, spacing: 14) {
-        VStack(alignment: .leading, spacing: 6) {
+      HStack(alignment: .center, spacing: 8) {
+        HStack(spacing: 6) {
+          Circle()
+            .fill(stateTint)
+            .frame(width: 8, height: 8)
           Text(eyebrow.uppercased())
             .appFont(size: 11, weight: .semibold)
             .tracking(0.8)
+            .foregroundStyle(stateTint)
+        }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 5)
+        .background(stateTint.opacity(0.12), in: Capsule())
+
+        Spacer(minLength: 8)
+
+        if let modeLabel, !modeLabel.isEmpty {
+          Text(modeLabel)
+            .appFont(size: 12, weight: .medium)
             .foregroundStyle(.secondary)
+            .padding(.horizontal, 10)
+            .padding(.vertical, 5)
+            .background(AppPalette.pearl, in: Capsule())
+        }
+      }
+
+      HStack(alignment: .center, spacing: 14) {
+        VStack(alignment: .leading, spacing: 5) {
           Text(title)
-            .appFont(size: layoutMetrics.isNarrowPhone ? 30 : 36, weight: .bold, design: .default)
-            .tracking(-0.32)
+            .appFont(size: layoutMetrics.isNarrowPhone ? 30 : 34, weight: .bold, design: .default)
+            .tracking(-0.36)
             .foregroundStyle(AppPalette.ink)
             .minimumScaleFactor(0.82)
-            .lineLimit(2)
+            .lineLimit(1)
           Text(subtitle)
-            .appFont(size: 15, weight: .regular)
-            .tracking(-0.16)
+            .appFont(size: 14, weight: .regular)
+            .tracking(-0.14)
             .lineSpacing(2)
             .foregroundStyle(.secondary)
             .fixedSize(horizontal: false, vertical: true)
@@ -507,17 +530,17 @@ struct PhoneStatusHero: View {
         Image(systemName: stateIcon)
           .font(.title2.weight(.semibold))
           .foregroundStyle(stateTint)
-          .frame(width: 46, height: 46)
-          .background(stateTint.opacity(0.12), in: Circle())
+          .frame(width: 50, height: 50)
+          .background(stateTint.opacity(0.14), in: Circle())
       }
 
       Button(action: primaryAction) {
         Label(primaryTitle, systemImage: primaryIcon)
-          .appFont(size: 17, weight: .semibold)
-          .tracking(-0.2)
+          .appFont(size: 16, weight: .semibold)
+          .tracking(-0.18)
           .frame(maxWidth: .infinity)
           .frame(minHeight: 50)
-          .background(AppPalette.accent.opacity(primaryDisabled ? 0.42 : 1), in: Capsule())
+          .background(primaryButtonTint.opacity(primaryDisabled ? 0.42 : 1), in: Capsule())
       }
       .buttonStyle(.plain)
       .foregroundStyle(.white)
@@ -526,14 +549,26 @@ struct PhoneStatusHero: View {
     .padding(20)
     .frame(maxWidth: .infinity, alignment: .leading)
     .background(
-      RoundedRectangle(cornerRadius: 24, style: .continuous)
-        .fill(AppPalette.canvas)
+      ZStack(alignment: .top) {
+        RoundedRectangle(cornerRadius: 24, style: .continuous)
+          .fill(AppPalette.canvas)
+        LinearGradient(
+          colors: [stateTint.opacity(state == .running ? 0.12 : 0.06), .clear],
+          startPoint: .topLeading,
+          endPoint: .bottomTrailing
+        )
+        .clipShape(RoundedRectangle(cornerRadius: 24, style: .continuous))
+      }
     )
     .overlay(
       RoundedRectangle(cornerRadius: 24, style: .continuous)
-        .stroke(AppPalette.hairline, lineWidth: 1)
+        .stroke(state == .running ? stateTint.opacity(0.28) : AppPalette.hairline, lineWidth: 1)
     )
-    .shadow(color: Color.black.opacity(0.04), radius: 12, x: 0, y: 4)
+    .shadow(color: Color.black.opacity(0.04), radius: 14, x: 0, y: 5)
+  }
+
+  private var primaryButtonTint: Color {
+    state == .running ? AppPalette.danger : AppPalette.accent
   }
 
   private var stateIcon: String {
@@ -676,11 +711,12 @@ struct PhoneStatChip: View {
         .appFont(size: 15, weight: .semibold)
         .foregroundStyle(tint)
       Text(value)
-        .appFont(size: 17, weight: .semibold)
+        .appFont(size: 16, weight: .semibold)
         .monospacedDigit()
-        .tracking(-0.28)
+        .tracking(-0.24)
         .foregroundStyle(AppPalette.ink)
-        .lineLimit(layoutMetrics.usesAccessibilityLayout ? nil : 2)
+        .minimumScaleFactor(0.8)
+        .lineLimit(layoutMetrics.usesAccessibilityLayout ? nil : 1)
         .fixedSize(horizontal: false, vertical: true)
       Text(title)
         .appFont(size: 12, weight: .regular)
