@@ -136,14 +136,19 @@ private func listNetworkServices() throws -> [String] {
 private func applyLoopbackDNS() {
   guard let services = try? listNetworkServices() else { return }
   for service in services {
+    if let current = try? run("/usr/sbin/networksetup", ["-getdnsservers", service]),
+       current.code == 0,
+       isLoopbackOnlyDNS(current.output) {
+      continue
+    }
     _ = try? run("/usr/sbin/networksetup", ["-setdnsservers", service, "127.0.0.1"])
   }
 }
 
 private func coreIsListening(_ policy: BootLeakPolicy) -> Bool {
   let ports: Set<UInt16> = [UInt16(policy.mixedPort), UInt16(policy.dnsListenPort)]
-  guard let tcp = try? run(lsof, ["-nP", "-a", "-iTCP", "-sTCP:LISTEN"]),
-        let udp = try? run(lsof, ["-nP", "-a", "-iUDP"]) else { return false }
+  guard let tcp = try? run(lsof, ["-nP", "-Fpn", "-a", "-iTCP", "-sTCP:LISTEN"]),
+        let udp = try? run(lsof, ["-nP", "-Fpn", "-a", "-iUDP"]) else { return false }
   return loopbackListeners(from: tcp.output, ports: ports) || loopbackListeners(from: udp.output, ports: ports)
 }
 

@@ -95,6 +95,14 @@ func mergedBootLeakPolicy(from files: [(path: String, policy: BootLeakPolicy)]) 
   return merged
 }
 
+func isLoopbackOnlyDNS(_ output: String) -> Bool {
+  let lines = output
+    .split(whereSeparator: \.isNewline)
+    .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+    .filter { !$0.isEmpty }
+  return lines == ["127.0.0.1"]
+}
+
 func loopbackListeners(from text: String, ports: Set<UInt16>) -> Bool {
   var pid: Int32?, name: String?
   var hits = Set<UInt16>()
@@ -144,5 +152,13 @@ func policySelfTest() throws {
     !loopbackListeners(from: "p123\nn192.0.2.1:7890\n", ports: [7890]),
     "reject non-loopback"
   )
+  try require(
+    loopbackListeners(from: "p978\nf229\nn127.0.0.1:7890\nf235\nn127.0.0.1:14016\n", ports: [7890]),
+    "parse real lsof -Fpn with fd lines"
+  )
+  try require(isLoopbackOnlyDNS("127.0.0.1\n"), "loopback only dns")
+  try require(!isLoopbackOnlyDNS("There aren't any DNS Servers set on Wi-Fi.\n"), "reject empty dhcp dns")
+  try require(!isLoopbackOnlyDNS("127.0.0.1\n8.8.8.8\n"), "reject mixed non-loopback dns")
+  try require(!isLoopbackOnlyDNS(""), "reject blank dns output")
   print("macos-boot-leak-guard-pure-self-test-ok")
 }
