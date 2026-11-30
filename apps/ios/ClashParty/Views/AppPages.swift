@@ -89,7 +89,8 @@ struct OverviewPage: View {
         TrafficReadinessBanner(readiness: presentation.state.trafficReadiness)
       }
 
-      if !presentation.state.hasProxyNodes {
+      if !presentation.state.hasProxyNodes,
+         let lastRemoteImportSource = presentation.state.lastRemoteImportSource {
         AppSurface(
           title: L10n.string("overview.onboarding.title", "Start by importing a subscription"),
           subtitle: L10n.string(
@@ -97,19 +98,10 @@ struct OverviewPage: View {
             "Paste a URL or import a local profile bundle. The imported profile becomes the current workspace automatically."
           )
         ) {
-          VStack(alignment: .leading, spacing: 12) {
-            Button(L10n.string("action.import_config", "Import Config")) {
-              onOpenProfiles?()
-            }
-            .buttonStyle(ApplePrimaryButtonStyle())
-
-            if let lastRemoteImportSource = presentation.state.lastRemoteImportSource {
-              ValueRow(
-                title: L10n.string("profiles.current.last_remote", "Last Remote Import"),
-                value: lastRemoteImportSource
-              )
-            }
-          }
+          ValueRow(
+            title: L10n.string("profiles.current.last_remote", "Last Remote Import"),
+            value: lastRemoteImportSource
+          )
         }
       }
 
@@ -377,7 +369,11 @@ struct OverviewPage: View {
   }
 
   private var runtimePhaseSummary: String {
-    presentation.state.runtimePhaseSummary
+    let raw = presentation.state.runtimePhaseSummary.trimmingCharacters(in: .whitespacesAndNewlines)
+    if raw.caseInsensitiveCompare("idle") == .orderedSame {
+      return L10n.string("runtime.state.idle", "Idle")
+    }
+    return raw
   }
 
   private var runtimePhaseTint: Color {

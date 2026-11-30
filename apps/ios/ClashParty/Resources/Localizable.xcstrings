@@ -1,6 +1,22 @@
 {
   "sourceLanguage": "en",
   "strings": {
+    "overview.hero.empty_subtitle": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Import a subscription to prepare the iOS tunnel."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "导入订阅链接或本地配置文件，准备启动 iOS 隧道。"
+          }
+        }
+      }
+    },
     "%@ -> %@ · %@": {
       "localizations": {
         "en": {

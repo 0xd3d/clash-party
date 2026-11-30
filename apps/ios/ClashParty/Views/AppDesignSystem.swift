@@ -172,12 +172,12 @@ struct AppPageContainer<Content: View>: View {
         .frame(width: metrics.contentWidth, alignment: .leading)
         .padding(.horizontal, metrics.pageHorizontalPadding)
         .padding(.top, metrics.pageVerticalPadding)
-        .padding(.bottom, metrics.pageVerticalPadding + geometry.safeAreaInsets.bottom)
+        .padding(.bottom, metrics.pageVerticalPadding + 24 + geometry.safeAreaInsets.bottom)
         .frame(maxWidth: metrics.contentMaxWidth)
         .frame(maxWidth: .infinity, alignment: .topLeading)
         .environment(\.appLayoutMetrics, metrics)
       }
-      .safeAreaPadding(.bottom, 8)
+      .safeAreaPadding(.bottom, 12)
       .scrollDismissesKeyboard(.interactively)
       .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardDidShowNotification)) { _ in
         Keyboard.revealFocusedField()
@@ -277,10 +277,15 @@ struct AppSurface<Content: View>: View {
         .padding(.horizontal, 4)
       }
       content
+        .frame(maxWidth: .infinity, alignment: .leading)
         .padding(layoutMetrics.surfacePadding)
         .background(
           RoundedRectangle(cornerRadius: 20, style: .continuous)
             .fill(AppPalette.canvas)
+        )
+        .overlay(
+          RoundedRectangle(cornerRadius: 20, style: .continuous)
+            .stroke(AppPalette.hairline, lineWidth: 1)
         )
     }
   }
@@ -353,9 +358,14 @@ struct AppGroupedList<Content: View>: View {
     VStack(alignment: .leading, spacing: 0) {
       content
     }
+    .frame(maxWidth: .infinity, alignment: .leading)
     .background(
       RoundedRectangle(cornerRadius: 20, style: .continuous)
         .fill(AppPalette.canvas)
+    )
+    .overlay(
+      RoundedRectangle(cornerRadius: 20, style: .continuous)
+        .stroke(AppPalette.hairline, lineWidth: 1)
     )
   }
 }
@@ -475,21 +485,21 @@ struct PhoneStatusHero: View {
   var body: some View {
     VStack(alignment: .leading, spacing: 18) {
       HStack(alignment: .top, spacing: 14) {
-        VStack(alignment: .leading, spacing: 7) {
+        VStack(alignment: .leading, spacing: 6) {
           Text(eyebrow.uppercased())
-            .appFont(size: 12, weight: .regular)
-            .tracking(-0.12)
+            .appFont(size: 11, weight: .semibold)
+            .tracking(0.8)
             .foregroundStyle(.secondary)
           Text(title)
-            .appFont(size: layoutMetrics.isNarrowPhone ? 32 : 38, weight: .semibold, design: .default)
-            .tracking(-0.28)
+            .appFont(size: layoutMetrics.isNarrowPhone ? 30 : 36, weight: .bold, design: .default)
+            .tracking(-0.32)
             .foregroundStyle(AppPalette.ink)
             .minimumScaleFactor(0.82)
             .lineLimit(2)
           Text(subtitle)
-            .appFont(size: 17, weight: .regular)
-            .tracking(-0.28)
-            .lineSpacing(3)
+            .appFont(size: 15, weight: .regular)
+            .tracking(-0.16)
+            .lineSpacing(2)
             .foregroundStyle(.secondary)
             .fixedSize(horizontal: false, vertical: true)
         }
@@ -497,16 +507,16 @@ struct PhoneStatusHero: View {
         Image(systemName: stateIcon)
           .font(.title2.weight(.semibold))
           .foregroundStyle(stateTint)
-          .frame(width: 44, height: 44)
+          .frame(width: 46, height: 46)
           .background(stateTint.opacity(0.12), in: Circle())
       }
 
       Button(action: primaryAction) {
         Label(primaryTitle, systemImage: primaryIcon)
-          .appFont(size: 17, weight: .regular)
-          .tracking(-0.28)
+          .appFont(size: 17, weight: .semibold)
+          .tracking(-0.2)
           .frame(maxWidth: .infinity)
-          .frame(minHeight: 46)
+          .frame(minHeight: 50)
           .background(AppPalette.accent.opacity(primaryDisabled ? 0.42 : 1), in: Capsule())
       }
       .buttonStyle(.plain)
@@ -514,10 +524,16 @@ struct PhoneStatusHero: View {
       .disabled(primaryDisabled)
     }
     .padding(20)
+    .frame(maxWidth: .infinity, alignment: .leading)
     .background(
       RoundedRectangle(cornerRadius: 24, style: .continuous)
         .fill(AppPalette.canvas)
     )
+    .overlay(
+      RoundedRectangle(cornerRadius: 24, style: .continuous)
+        .stroke(AppPalette.hairline, lineWidth: 1)
+    )
+    .shadow(color: Color.black.opacity(0.04), radius: 12, x: 0, y: 4)
   }
 
   private var stateIcon: String {
@@ -673,7 +689,7 @@ struct PhoneStatChip: View {
         .lineLimit(1)
     }
     .padding(13)
-    .frame(maxWidth: .infinity, minHeight: 92, alignment: .leading)
+    .frame(maxWidth: .infinity, minHeight: 88, maxHeight: .infinity, alignment: .topLeading)
     .background(
       AppPalette.pearl,
       in: RoundedRectangle(cornerRadius: 16, style: .continuous)
@@ -710,8 +726,8 @@ struct StatusInfoChip: View {
         .fixedSize(horizontal: false, vertical: true)
         .frame(maxWidth: .infinity, alignment: .leading)
     }
-    .padding(12)
-    .frame(maxWidth: .infinity, minHeight: 88, alignment: .topLeading)
+    .padding(13)
+    .frame(maxWidth: .infinity, minHeight: 82, maxHeight: .infinity, alignment: .topLeading)
     .background(
       AppPalette.pearl,
       in: RoundedRectangle(cornerRadius: 16, style: .continuous)
@@ -833,8 +849,10 @@ struct EmptyStateCard: View {
   var body: some View {
     VStack(alignment: .leading, spacing: 10) {
       Image(systemName: icon)
-        .appFont(size: 21, weight: .semibold)
+        .appFont(size: 19, weight: .semibold)
         .foregroundStyle(AppPalette.accent)
+        .frame(width: 42, height: 42)
+        .background(AppPalette.accentSoft, in: Circle())
       Text(title)
         .appFont(size: 17, weight: .semibold)
         .tracking(-0.28)
@@ -1007,26 +1025,26 @@ struct ActionTile: View {
           .foregroundStyle(prominent ? .white : tint)
           .frame(width: 38, height: 38)
           .background(
-            prominent ? Color.white.opacity(0.16) : AppPalette.pearl,
+            prominent ? Color.white.opacity(0.18) : tint.opacity(0.12),
             in: Circle()
           )
 
         Text(title)
-          .appFont(size: 17, weight: .semibold)
-          .tracking(-0.28)
+          .appFont(size: 16, weight: .semibold)
+          .tracking(-0.24)
           .foregroundStyle(prominent ? .white : .primary)
           .multilineTextAlignment(.leading)
 
         if let subtitle {
           Text(subtitle)
-            .appFont(size: 14, weight: .regular)
-            .tracking(-0.18)
-            .foregroundStyle(prominent ? .white.opacity(0.78) : .secondary)
+            .appFont(size: 13, weight: .regular)
+            .tracking(-0.14)
+            .foregroundStyle(prominent ? .white.opacity(0.82) : .secondary)
             .multilineTextAlignment(.leading)
             .lineLimit(2)
         }
       }
-      .frame(maxWidth: .infinity, minHeight: 110, alignment: .topLeading)
+      .frame(maxWidth: .infinity, minHeight: 104, maxHeight: .infinity, alignment: .topLeading)
       .padding(14)
       .background(backgroundShape)
     }
@@ -1054,13 +1072,13 @@ struct TagBadge: View {
 
   var body: some View {
     Text(title)
-      .appFont(size: 12, weight: .regular)
+      .appFont(size: 12, weight: .medium)
       .tracking(-0.12)
       .foregroundStyle(tint)
       .multilineTextAlignment(.leading)
       .fixedSize(horizontal: false, vertical: true)
       .padding(.horizontal, 12)
-      .padding(.vertical, 7)
+      .padding(.vertical, 6)
       .background(tint.opacity(0.10), in: Capsule())
   }
 }
@@ -1070,14 +1088,14 @@ struct ApplePrimaryButtonStyle: ButtonStyle {
 
   func makeBody(configuration: Configuration) -> some View {
     configuration.label
-      .appFont(size: 17, weight: .regular)
-      .tracking(-0.28)
+      .appFont(size: 16, weight: .semibold)
+      .tracking(-0.2)
       .foregroundStyle(.white)
       .padding(.horizontal, 22)
       .padding(.vertical, 11)
       .frame(minHeight: 44)
       .background(AppPalette.accent.opacity(isEnabled ? 1 : 0.42), in: Capsule())
-      .scaleEffect(configuration.isPressed && isEnabled ? 0.95 : 1)
+      .scaleEffect(configuration.isPressed && isEnabled ? 0.96 : 1)
       .opacity(isEnabled ? 1 : 0.72)
       .animation(.easeOut(duration: 0.14), value: configuration.isPressed)
   }
@@ -1088,15 +1106,15 @@ struct AppleSecondaryButtonStyle: ButtonStyle {
 
   func makeBody(configuration: Configuration) -> some View {
     configuration.label
-      .appFont(size: 14, weight: .regular)
-      .tracking(-0.18)
+      .appFont(size: 14, weight: .medium)
+      .tracking(-0.16)
       .foregroundStyle(AppPalette.accent)
       .padding(.horizontal, 15)
       .padding(.vertical, 8)
       .frame(minHeight: 44)
       .background(AppPalette.accentSoft, in: Capsule())
       .opacity(isEnabled ? 1 : 0.55)
-      .scaleEffect(configuration.isPressed && isEnabled ? 0.95 : 1)
+      .scaleEffect(configuration.isPressed && isEnabled ? 0.96 : 1)
       .animation(.easeOut(duration: 0.14), value: configuration.isPressed)
   }
 }
@@ -1106,15 +1124,15 @@ struct AppleUtilityButtonStyle: ButtonStyle {
 
   func makeBody(configuration: Configuration) -> some View {
     configuration.label
-      .appFont(size: 14, weight: .regular)
-      .tracking(-0.18)
+      .appFont(size: 14, weight: .medium)
+      .tracking(-0.16)
       .foregroundStyle(AppPalette.ink)
       .padding(.horizontal, 15)
       .padding(.vertical, 8)
       .frame(minHeight: 44)
       .background(AppPalette.pearl, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
       .opacity(isEnabled ? 1 : 0.55)
-      .scaleEffect(configuration.isPressed && isEnabled ? 0.95 : 1)
+      .scaleEffect(configuration.isPressed && isEnabled ? 0.96 : 1)
       .animation(.easeOut(duration: 0.14), value: configuration.isPressed)
   }
 }
@@ -1122,12 +1140,16 @@ struct AppleUtilityButtonStyle: ButtonStyle {
 struct AppleTextFieldModifier: ViewModifier {
   func body(content: Content) -> some View {
     content
-      .appFont(size: 17, weight: .regular)
-      .tracking(-0.28)
+      .appFont(size: 16, weight: .regular)
+      .tracking(-0.2)
       .padding(.horizontal, 16)
       .padding(.vertical, 12)
       .frame(minHeight: 44)
       .background(AppPalette.pearl, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+      .overlay(
+        RoundedRectangle(cornerRadius: 14, style: .continuous)
+          .stroke(AppPalette.hairline, lineWidth: 1)
+      )
   }
 }
 
