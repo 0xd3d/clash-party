@@ -15,6 +15,8 @@ The feature is opt-in. Nothing in this source or build process changes a current
 - `acquire --core-path <absolute exe> --core-pid <pid> --tun-name <applied virtual alias>`: verify a live elevated core process and the actual Wintun adapter, then atomically replace the session's rules and status.
 - `release` or `recover`: remove this server's dynamic rules and exit it. An already absent server is an idempotent inactive result.
 - `--self-test`: run only in-memory protocol and address-scope fixtures. This branch does not open BFE, inspect network adapters, start IPC, install anything, or request elevation.
+- `--service`: run as the opt-in `ClashPartyBootGuard` Windows Service (`LocalSystem`, depends on `BFE`) holding a dynamic pre-logon WFP session until the user-session guard mutex (`Global\ClashParty.NetworkGuard.v1.Owner`) appears or `boot-disable` is set.
+- `install-boot-guard` / `boot-status` / `boot-disable` / `uninstall-boot-guard`: manage the opt-in pre-logon boot-leak protection (`FWPM_FILTER_FLAG_BOOTTIME` filters under a dedicated provider GUID + `ClashPartyBootGuard` Windows Service). Never installs `FWPM_FILTER_FLAG_PERSISTENT` filters, so stopping the service or running `boot-disable` immediately restores direct networking without permanent lockout.
 
 Successful status/arm/acquire/release responses are one JSON object on stdout:
 

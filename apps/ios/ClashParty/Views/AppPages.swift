@@ -371,6 +371,12 @@ struct ProfilesPage: View {
   let viewModel: ConsoleViewModel
   @ObservedObject private var presentation: ProfilesPresentationModel
   let onImportRequested: (ImportedConfigKind) -> Void
+  @State private var showingQRScanner = false
+  @State private var showingDecryptPrompt = false
+  @State private var decryptPassphrase = ""
+  @State private var showingExportPrompt = false
+  @State private var exportPassphrase = ""
+  @State private var portableStatusText: String?
 
   init(viewModel: ConsoleViewModel, onImportRequested: @escaping (ImportedConfigKind) -> Void) {
     self.viewModel = viewModel
@@ -497,38 +503,133 @@ struct ProfilesPage: View {
           "Bring desktop-compatible text files directly into the editing workspace."
         )
       ) {
-        LazyVGrid(columns: actionColumns, spacing: 12) {
-          ActionTile(
-            title: L10n.string("profiles.imports.profile_yaml", "Import Profile YAML"),
-            icon: "doc.text",
-            tint: AppPalette.accent
-          ) {
-            onImportRequested(.profileYAML)
+        VStack(alignment: .leading, spacing: 12) {
+          if let portableStatusText, !portableStatusText.isEmpty {
+            Text(portableStatusText)
+              .font(.footnote)
+              .foregroundStyle(AppPalette.accent)
+              .padding(10)
+              .frame(maxWidth: .infinity, alignment: .leading)
+              .background(AppPalette.accent.opacity(0.1), in: RoundedRectangle(cornerRadius: 12))
           }
 
-          ActionTile(
-            title: L10n.string("profiles.imports.controlled_yaml", "Import Controlled YAML"),
-            icon: "slider.horizontal.3",
-            tint: AppPalette.warning
-          ) {
-            onImportRequested(.controlledYAML)
-          }
+          LazyVGrid(columns: actionColumns, spacing: 12) {
+            ActionTile(
+              title: "扫码局域网同步",
+              icon: "qrcode.viewfinder",
+              subtitle: "增量合并",
+              tint: AppPalette.accent,
+              prominent: true
+            ) {
+              showingQRScanner = true
+            }
 
-          ActionTile(
-            title: L10n.string("action.validate", "Validate"),
-            icon: "checkmark.shield",
-            tint: AppPalette.warning
-          ) {
-            viewModel.validateOnly()
-          }
+            ActionTile(
+              title: "增量导入便携包",
+              icon: "arrow.down.doc",
+              subtitle: ".cpbundle",
+              tint: AppPalette.success
+            ) {
+              onImportRequested(.portableBundle)
+            }
 
-          ActionTile(
-            title: L10n.string("action.persist_bundle", "Persist Bundle"),
-            icon: "square.and.arrow.down.on.square",
-            tint: AppPalette.success,
-            prominent: true
-          ) {
-            viewModel.importConfig()
+            ActionTile(
+              title: "导出跨端便携包",
+              icon: "square.and.arrow.up",
+              subtitle: "可选加密",
+              tint: AppPalette.accent
+            ) {
+              exportPassphrase = ""
+              showingExportPrompt = true
+            }
+
+            ActionTile(
+              title: L10n.string("profiles.imports.profile_yaml", "Import Profile YAML"),
+              icon: "doc.text",
+              tint: AppPalette.accent
+            ) {
+              onImportRequested(.profileYAML)
+            }
+
+            ActionTile(
+              title: L10n.string("profiles.imports.controlled_yaml", "Import Controlled YAML"),
+              icon: "slider.horizontal.3",
+              tint: AppPalette.warning
+            ) {
+              onImportRequested(.controlledYAML)
+            }
+
+            ActionTile(
+              title: L10n.string("action.validate", "Validate"),
+              icon: "checkmark.shield",
+              tint: AppPalette.warning
+            ) {
+              viewModel.validateOnly()
+            }
+
+            ActionTile(
+              title: L10n.string("action.persist_bundle", "Persist Bundle"),
+              icon: "square.and.arrow.down.on.square",
+              tint: AppPalette.success
+            ) {
+              viewModel.importConfig()
+            }
+          }
+        }
+        .sheet(isPresented: $showingQRScanner) {
+          QRCodeScannerSheet(
+            onScanned: { code in
+              showingQRScanner = false
+              viewModel.handleScannedLanSyncURI(code)
+            },
+            onCancel: {
+              showingQRScanner = false
+            }
+          )
+        }
+        .alert("输入便携包解密口令", isPresented: $showingDecryptPrompt) {
+          SecureField("导出时设置的口令", text: $decryptPassphrase)
+          Button("解密并增量合并") {
+            let pass = decryptPassphrase
+            decryptPassphrase = ""
+            if let descriptor = viewModel.pendingLanSyncDescriptor {
+              viewModel.completeLanSync(descriptor: descriptor, passphrase: pass)
+            } else if let data = viewModel.pendingEncryptedPortableData {
+              viewModel.applyPortableBundleData(data, passphrase: pass)
+            }
+          }
+          Button("取消", role: .cancel) {
+            decryptPassphrase = ""
+            viewModel.pendingEncryptedPortableData = nil
+            viewModel.pendingLanSyncDescriptor = nil
+          }
+        } message: {
+          Text("仅增量更新节点、策略组与自定义规则，自动保留手机端防泄漏规则和 DNS 保护。")
+        }
+        .alert("导出跨端便携包", isPresented: $showingExportPrompt) {
+          SecureField("可选加密口令（留空导出明文，至少 4 位）", text: $exportPassphrase)
+          Button("导出") {
+            let pass = exportPassphrase
+            exportPassphrase = ""
+            viewModel.exportPortableBundle(passphrase: pass)
+          }
+          Button("取消", role: .cancel) {
+            exportPassphrase = ""
+          }
+        } message: {
+          Text("导出文件将保存到「我的 iPhone → Clash Party」，可在 Mac / Windows 端增量导入。")
+        }
+        .onReceive(viewModel.$portableSyncStatusMessage) { message in
+          portableStatusText = message
+        }
+        .onReceive(viewModel.$pendingEncryptedPortableData) { data in
+          if data != nil {
+            showingDecryptPrompt = true
+          }
+        }
+        .onReceive(viewModel.$pendingLanSyncDescriptor) { descriptor in
+          if descriptor != nil {
+            showingDecryptPrompt = true
           }
         }
       }

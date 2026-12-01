@@ -297,4 +297,45 @@ describe('privacy configuration audit', () => {
     expect(finding(anyHijack, 'dnsAuxiliary')).toBeUndefined()
     expect(finding(anyHijack, 'dnsRuleRouting')?.level).toBe('info')
   })
+
+  it('accepts hysteria2 nodes inside fallback proxy groups and flags fallback groups containing DIRECT', () => {
+    const safeHy2 = profile({
+      proxies: [
+        { name: 'KR-Primary-Hy2', type: 'hysteria2', server: '203.0.113.10', port: 443 },
+        { name: 'KR-Primary', type: 'vless', server: '203.0.113.10', port: 443 }
+      ],
+      'proxy-groups': [
+        {
+          name: 'My Route',
+          type: 'select',
+          proxies: ['AutoFallback', 'KR-Primary-Hy2', 'KR-Primary']
+        },
+        {
+          name: 'AutoFallback',
+          type: 'fallback',
+          proxies: ['KR-Primary-Hy2', 'KR-Primary'],
+          url: 'https://www.gstatic.com/generate_204',
+          interval: 30
+        }
+      ],
+      dns: {
+        nameserver: ['https://1.1.1.1/dns-query#My Route'],
+        fallback: ['https://9.9.9.9/dns-query#My Route'],
+        'proxy-server-nameserver': ['https://1.12.12.12/dns-query#DIRECT']
+      }
+    })
+    expect(finding(safeHy2, 'dnsEncrypted')?.level).toBe('pass')
+    expect(finding(safeHy2, 'dnsProxyOutbound')?.level).toBe('pass')
+    expect(finding(safeHy2, 'udpRouting')?.level).toBe('pass')
+
+    const leakyFallback = profile({
+      proxies: [{ name: 'KR-Primary-Hy2', type: 'hysteria2', server: '203.0.113.10', port: 443 }],
+      'proxy-groups': [
+        { name: 'My Route', type: 'select', proxies: ['AutoFallback'] },
+        { name: 'AutoFallback', type: 'fallback', proxies: ['KR-Primary-Hy2', 'DIRECT'] }
+      ]
+    })
+    expect(finding(leakyFallback, 'dnsProxyOutbound')?.level).toBe('warning')
+    expect(finding(leakyFallback, 'udpGroupSelection')?.level).toBe('warning')
+  })
 })

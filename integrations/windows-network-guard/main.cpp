@@ -1,4 +1,4 @@
-// Fixed local protocol and dynamic WFP ownership; no service installation or persistent filters.
+// Fixed local protocol, dynamic WFP session ownership, and optional opt-in pre-logon boot-leak service.
 #include <winsock2.h>
 #include <ws2ipdef.h>
 #include <windows.h>
@@ -664,6 +664,592 @@ ng::Request arguments(int argc, wchar_t** argv) {
   ng::validate(request);
   return request;
 }
+
+// ============================================================================
+// Pre-logon boot-leak guard service (opt-in, boot-time + dynamic WFP handoff)
+// ============================================================================
+// Phase A: FWPM_FILTER_FLAG_BOOTTIME filters under BootProviderKey block direct
+//          public egress & port 53/853 from kernel boot until BFE finishes init
+//          (WFP automatically deactivates BOOTTIME filters once BFE starts).
+// Phase B: ClashPartyBootGuard Windows Service (--service, depends on BFE) holds
+//          a FWPM_SESSION_FLAG_DYNAMIC WFP session before user logon and releases
+//          it automatically once the user-session runtime guard mutex appears,
+//          or whenever boot-disable / service stop is triggered (zero lockout).
+
+class ScHandle {
+ public:
+  SC_HANDLE value = nullptr;
+  ScHandle() = default;
+  explicit ScHandle(SC_HANDLE handle) : value(handle) {}
+  ~ScHandle() { reset(); }
+  ScHandle(const ScHandle&) = delete;
+  ScHandle& operator=(const ScHandle&) = delete;
+  ScHandle(ScHandle&& other) noexcept : value(std::exchange(other.value, nullptr)) {}
+  ScHandle& operator=(ScHandle&& other) noexcept {
+    if (this != &other) {
+      reset();
+      value = std::exchange(other.value, nullptr);
+    }
+    return *this;
+  }
+  void reset() {
+    if (value) CloseServiceHandle(value);
+    value = nullptr;
+  }
+  bool valid() const { return value != nullptr; }
+};
+
+constexpr GUID BootProviderKey = {
+    0xe9a1b7c4, 0x8d52, 0x4f31, {0x9b, 0x18, 0x7c, 0x64, 0xe2, 0xd0, 0xa1, 0x01}};
+constexpr GUID BootSubLayerKey = {
+    0xe9a1b7c4, 0x8d52, 0x4f31, {0x9b, 0x18, 0x7c, 0x64, 0xe2, 0xd0, 0xa1, 0x02}};
+constexpr wchar_t BootServiceName[] = L"ClashPartyBootGuard";
+constexpr wchar_t BootServiceDisplayName[] = L"Clash Party Boot-Leak Guard";
+
+std::wstring bootDataDir() {
+  std::wstring base(MAX_PATH, L'\0');
+  const DWORD len = GetEnvironmentVariableW(L"ProgramData", base.data(), static_cast<DWORD>(base.size()));
+  if (len > 0 && len < base.size()) {
+    base.resize(len);
+  } else {
+    base = L"C:\\ProgramData";
+  }
+  return base + L"\\ClashParty";
+}
+
+std::wstring bootDisabledFlagPath() {
+  return bootDataDir() + L"\\boot-guard-disabled";
+}
+
+bool isBootDisabled() {
+  const DWORD attrs = GetFileAttributesW(bootDisabledFlagPath().c_str());
+  return attrs != INVALID_FILE_ATTRIBUTES && (attrs & FILE_ATTRIBUTE_DIRECTORY) == 0;
+}
+
+void setBootDisabled(bool disabled) {
+  const auto dir = bootDataDir();
+  const auto flag = bootDisabledFlagPath();
+  if (disabled) {
+    CreateDirectoryW(dir.c_str(), nullptr);
+    Handle file(CreateFileW(flag.c_str(), GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr,
+                            CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr));
+    handleCheck(file, "Write boot-guard disabled sentinel");
+  } else {
+    if (!DeleteFileW(flag.c_str())) {
+      const DWORD err = GetLastError();
+      if (err != ERROR_FILE_NOT_FOUND && err != ERROR_PATH_NOT_FOUND) {
+        winCheck(err, "Remove boot-guard disabled sentinel");
+      }
+    }
+  }
+}
+
+bool runtimeGuardOwnerPresent() {
+  Handle mutex(OpenMutexW(SYNCHRONIZE, FALSE, L"Global\\ClashParty.NetworkGuard.v1.Owner"));
+  if (mutex.valid()) return true;
+  return GetLastError() == ERROR_ACCESS_DENIED;
+}
+
+void addPreLogonFilter(HANDLE engine, const GUID& providerKey, const GUID& sublayerKey, UINT32 flags,
+                       const GUID& layer, FWP_ACTION_TYPE action, UINT8 weight,
+                       std::vector<FWPM_FILTER_CONDITION0> conditions, std::vector<UINT64>* ids) {
+  FWPM_FILTER0 filter{};
+  filter.displayData.name = const_cast<wchar_t*>(
+      action == FWP_ACTION_PERMIT ? L"Clash Party boot-guard exception" : L"Clash Party boot-guard egress block");
+  filter.providerKey = const_cast<GUID*>(&providerKey);
+  filter.layerKey = layer;
+  filter.subLayerKey = sublayerKey;
+  filter.flags = flags;
+  filter.action.type = action;
+  filter.weight.type = FWP_UINT8;
+  filter.weight.uint8 = weight;
+  filter.numFilterConditions = static_cast<UINT32>(conditions.size());
+  filter.filterCondition = conditions.empty() ? nullptr : conditions.data();
+  UINT64 id = 0;
+  winCheck(FwpmFilterAdd0(engine, &filter, nullptr, &id), "Add boot-guard WFP filter");
+  if (ids) ids->push_back(id);
+}
+
+void addPreLogonLayerRules(HANDLE engine, const GUID& providerKey, const GUID& sublayerKey, UINT32 flags,
+                           const GUID& layer, bool ipv6, FWP_BYTE_BLOB* dhcpApp, std::vector<UINT64>* ids) {
+  auto makeCond = [](const GUID& key, FWP_DATA_TYPE type) {
+    FWPM_FILTER_CONDITION0 c{};
+    c.fieldKey = key;
+    c.matchType = FWP_MATCH_EQUAL;
+    c.conditionValue.type = type;
+    return c;
+  };
+  auto loopback = makeCond(FWPM_CONDITION_FLAGS, FWP_UINT32);
+  loopback.matchType = FWP_MATCH_FLAGS_ALL_SET;
+  loopback.conditionValue.uint32 = FWP_CONDITION_FLAG_IS_LOOPBACK;
+  addPreLogonFilter(engine, providerKey, sublayerKey, flags, layer, FWP_ACTION_PERMIT, 15, {loopback}, ids);
+
+  for (UINT16 dnsPort : {UINT16(53), UINT16(853)}) {
+    auto dns = makeCond(FWPM_CONDITION_IP_REMOTE_PORT, FWP_UINT16);
+    dns.conditionValue.uint16 = dnsPort;
+    addPreLogonFilter(engine, providerKey, sublayerKey, flags, layer, FWP_ACTION_BLOCK, 13, {dns}, ids);
+  }
+
+  if (!ipv6) {
+    for (const auto& prefix : ng::LocalV4) {
+      FWP_V4_ADDR_AND_MASK range{prefix.address, prefix.mask};
+      auto local = makeCond(FWPM_CONDITION_IP_REMOTE_ADDRESS, FWP_V4_ADDR_MASK);
+      local.conditionValue.v4AddrMask = &range;
+      addPreLogonFilter(engine, providerKey, sublayerKey, flags, layer, FWP_ACTION_PERMIT, 12, {local}, ids);
+    }
+  } else {
+    for (const auto& prefix : ng::LocalV6) {
+      FWP_V6_ADDR_AND_MASK range{};
+      std::copy(prefix.address.begin(), prefix.address.end(), range.addr);
+      range.prefixLength = prefix.length;
+      auto local = makeCond(FWPM_CONDITION_IP_REMOTE_ADDRESS, FWP_V6_ADDR_MASK);
+      local.conditionValue.v6AddrMask = &range;
+      addPreLogonFilter(engine, providerKey, sublayerKey, flags, layer, FWP_ACTION_PERMIT, 12, {local}, ids);
+    }
+    for (UINT16 type : {UINT16(133), UINT16(135), UINT16(136)}) {
+      auto protocol = makeCond(FWPM_CONDITION_IP_PROTOCOL, FWP_UINT8);
+      protocol.conditionValue.uint8 = IPPROTO_ICMPV6;
+      auto icmp = makeCond(FWPM_CONDITION_ICMP_TYPE, FWP_UINT16);
+      icmp.conditionValue.uint16 = type;
+      auto code = makeCond(FWPM_CONDITION_ICMP_CODE, FWP_UINT16);
+      code.conditionValue.uint16 = 0;
+      addPreLogonFilter(engine, providerKey, sublayerKey, flags, layer, FWP_ACTION_PERMIT, 12,
+                        {protocol, icmp, code}, ids);
+    }
+  }
+
+  auto protocol = makeCond(FWPM_CONDITION_IP_PROTOCOL, FWP_UINT8);
+  protocol.conditionValue.uint8 = IPPROTO_UDP;
+  auto localPort = makeCond(FWPM_CONDITION_IP_LOCAL_PORT, FWP_UINT16);
+  localPort.conditionValue.uint16 = ipv6 ? 546 : 68;
+  auto remotePort = makeCond(FWPM_CONDITION_IP_REMOTE_PORT, FWP_UINT16);
+  remotePort.conditionValue.uint16 = ipv6 ? 547 : 67;
+  if (dhcpApp) {
+    auto service = makeCond(FWPM_CONDITION_ALE_APP_ID, FWP_BYTE_BLOB_TYPE);
+    service.conditionValue.byteBlob = dhcpApp;
+    addPreLogonFilter(engine, providerKey, sublayerKey, flags, layer, FWP_ACTION_PERMIT, 12,
+                      {service, protocol, localPort, remotePort}, ids);
+  } else {
+    addPreLogonFilter(engine, providerKey, sublayerKey, flags, layer, FWP_ACTION_PERMIT, 12,
+                      {protocol, localPort, remotePort}, ids);
+  }
+
+  addPreLogonFilter(engine, providerKey, sublayerKey, flags, layer, FWP_ACTION_BLOCK, 0, {}, ids);
+}
+
+void removeOwnedBootFiltersOnEngine(HANDLE engine) {
+  FWPM_FILTER_ENUM_TEMPLATE0 tmpl{};
+  tmpl.providerKey = const_cast<GUID*>(&BootProviderKey);
+  tmpl.enumType = FWP_FILTER_ENUM_OVERLAPPING;
+  tmpl.actionMask = 0xFFFFFFFF;
+  HANDLE enumHandle = nullptr;
+  winCheck(FwpmFilterCreateEnumHandle0(engine, &tmpl, &enumHandle), "Enumerate owned boot-guard filters");
+  try {
+    for (;;) {
+      FWPM_FILTER0** entries = nullptr;
+      UINT32 returned = 0;
+      winCheck(FwpmFilterEnum0(engine, enumHandle, 128, &entries, &returned), "Read owned boot-guard filters");
+      if (returned == 0) {
+        if (entries) FwpmFreeMemory0(reinterpret_cast<void**>(&entries));
+        break;
+      }
+      for (UINT32 i = 0; i < returned; ++i) {
+        if (entries[i] && entries[i]->providerKey && IsEqualGUID(*entries[i]->providerKey, BootProviderKey)) {
+          const DWORD delErr = FwpmFilterDeleteById0(engine, entries[i]->filterId);
+          if (delErr != ERROR_SUCCESS && delErr != FWP_E_FILTER_NOT_FOUND) {
+            FwpmFreeMemory0(reinterpret_cast<void**>(&entries));
+            winCheck(delErr, "Delete owned boot-guard filter");
+          }
+        }
+      }
+      FwpmFreeMemory0(reinterpret_cast<void**>(&entries));
+    }
+    FwpmFilterDestroyEnumHandle0(engine, enumHandle);
+  } catch (...) {
+    FwpmFilterDestroyEnumHandle0(engine, enumHandle);
+    throw;
+  }
+
+  const DWORD subErr = FwpmSubLayerDeleteByKey0(engine, &BootSubLayerKey);
+  if (subErr != ERROR_SUCCESS && subErr != FWP_E_SUBLAYER_NOT_FOUND) {
+    winCheck(subErr, "Delete boot-guard sublayer");
+  }
+  const DWORD provErr = FwpmProviderDeleteByKey0(engine, &BootProviderKey);
+  if (provErr != ERROR_SUCCESS && provErr != FWP_E_PROVIDER_NOT_FOUND) {
+    winCheck(provErr, "Delete boot-guard provider");
+  }
+}
+
+void removeBootTimeFilters() {
+  FWPM_SESSION0 session{};
+  session.displayData.name = const_cast<wchar_t*>(L"Clash Party boot-guard cleanup");
+  session.txnWaitTimeoutInMSec = ng::IoTimeoutMs;
+  HANDLE engine = nullptr;
+  winCheck(FwpmEngineOpen0(nullptr, RPC_C_AUTHN_WINNT, nullptr, &session, &engine), "Open WFP engine for boot cleanup");
+  try {
+    winCheck(FwpmTransactionBegin0(engine, 0), "Begin boot-guard cleanup transaction");
+    try {
+      removeOwnedBootFiltersOnEngine(engine);
+      winCheck(FwpmTransactionCommit0(engine), "Commit boot-guard cleanup transaction");
+    } catch (...) {
+      FwpmTransactionAbort0(engine);
+      throw;
+    }
+    FwpmEngineClose0(engine);
+  } catch (...) {
+    FwpmEngineClose0(engine);
+    throw;
+  }
+}
+
+void installBootTimeFilters() {
+  FWPM_SESSION0 session{};
+  session.displayData.name = const_cast<wchar_t*>(L"Clash Party boot-guard setup");
+  session.txnWaitTimeoutInMSec = ng::IoTimeoutMs;
+  HANDLE engine = nullptr;
+  winCheck(FwpmEngineOpen0(nullptr, RPC_C_AUTHN_WINNT, nullptr, &session, &engine), "Open WFP engine for boot setup");
+  try {
+    winCheck(FwpmTransactionBegin0(engine, 0), "Begin boot-guard setup transaction");
+    try {
+      removeOwnedBootFiltersOnEngine(engine);
+
+      FWPM_PROVIDER0 provider{};
+      provider.providerKey = BootProviderKey;
+      provider.displayData.name = const_cast<wchar_t*>(L"Clash Party boot-leak guard");
+      provider.flags = FWPM_PROVIDER_FLAG_PERSISTENT;
+      winCheck(FwpmProviderAdd0(engine, &provider, nullptr), "Add boot-guard provider");
+
+      FWPM_SUBLAYER0 sublayer{};
+      sublayer.subLayerKey = BootSubLayerKey;
+      sublayer.providerKey = const_cast<GUID*>(&BootProviderKey);
+      sublayer.displayData.name = const_cast<wchar_t*>(L"Clash Party boot-leak guard rules");
+      sublayer.flags = FWPM_SUBLAYER_FLAG_PERSISTENT;
+      sublayer.weight = 0xFFFD;
+      winCheck(FwpmSubLayerAdd0(engine, &sublayer, nullptr), "Add boot-guard sublayer");
+
+      // Only FWPM_FILTER_FLAG_BOOTTIME is written to the store: Windows automatically
+      // stops enforcing boot-time filters once BFE finishes starting, so they cannot
+      // cause permanent post-boot network lockout.
+      addPreLogonLayerRules(engine, BootProviderKey, BootSubLayerKey, FWPM_FILTER_FLAG_BOOTTIME,
+                            FWPM_LAYER_ALE_AUTH_CONNECT_V4, false, nullptr, nullptr);
+      addPreLogonLayerRules(engine, BootProviderKey, BootSubLayerKey, FWPM_FILTER_FLAG_BOOTTIME,
+                            FWPM_LAYER_ALE_AUTH_CONNECT_V6, true, nullptr, nullptr);
+      addPreLogonLayerRules(engine, BootProviderKey, BootSubLayerKey, FWPM_FILTER_FLAG_BOOTTIME,
+                            FWPM_LAYER_ALE_AUTH_RECV_ACCEPT_V4, false, nullptr, nullptr);
+      addPreLogonLayerRules(engine, BootProviderKey, BootSubLayerKey, FWPM_FILTER_FLAG_BOOTTIME,
+                            FWPM_LAYER_ALE_AUTH_RECV_ACCEPT_V6, true, nullptr, nullptr);
+
+      winCheck(FwpmTransactionCommit0(engine), "Commit boot-guard setup transaction");
+    } catch (...) {
+      FwpmTransactionAbort0(engine);
+      throw;
+    }
+    FwpmEngineClose0(engine);
+  } catch (...) {
+    FwpmEngineClose0(engine);
+    throw;
+  }
+}
+
+std::size_t countBootTimeFilters() {
+  FWPM_SESSION0 session{};
+  session.txnWaitTimeoutInMSec = ng::IoTimeoutMs;
+  HANDLE engine = nullptr;
+  if (FwpmEngineOpen0(nullptr, RPC_C_AUTHN_WINNT, nullptr, &session, &engine) != ERROR_SUCCESS) {
+    return 0;
+  }
+  std::size_t count = 0;
+  FWPM_FILTER_ENUM_TEMPLATE0 tmpl{};
+  tmpl.providerKey = const_cast<GUID*>(&BootProviderKey);
+  tmpl.enumType = FWP_FILTER_ENUM_OVERLAPPING;
+  tmpl.actionMask = 0xFFFFFFFF;
+  HANDLE enumHandle = nullptr;
+  if (FwpmFilterCreateEnumHandle0(engine, &tmpl, &enumHandle) == ERROR_SUCCESS) {
+    for (;;) {
+      FWPM_FILTER0** entries = nullptr;
+      UINT32 returned = 0;
+      if (FwpmFilterEnum0(engine, enumHandle, 128, &entries, &returned) != ERROR_SUCCESS) break;
+      if (returned == 0) {
+        if (entries) FwpmFreeMemory0(reinterpret_cast<void**>(&entries));
+        break;
+      }
+      for (UINT32 i = 0; i < returned; ++i) {
+        if (entries[i] && entries[i]->providerKey && IsEqualGUID(*entries[i]->providerKey, BootProviderKey)) {
+          ++count;
+        }
+      }
+      FwpmFreeMemory0(reinterpret_cast<void**>(&entries));
+    }
+    FwpmFilterDestroyEnumHandle0(engine, enumHandle);
+  }
+  FwpmEngineClose0(engine);
+  return count;
+}
+
+class PreLogonDynamicGuard {
+  HANDLE engine_ = nullptr;
+  GUID provider_{};
+  GUID sublayer_{};
+  std::vector<UINT64> filters_;
+
+  bool isHealthy() const {
+    if (!engine_ || filters_.empty()) return false;
+    FWPM_FILTER0* filter = nullptr;
+    if (FwpmFilterGetById0(engine_, filters_.front(), &filter) != ERROR_SUCCESS || !filter) {
+      return false;
+    }
+    const bool valid = filter->providerKey && IsEqualGUID(*filter->providerKey, provider_) &&
+                       IsEqualGUID(filter->subLayerKey, sublayer_) &&
+                       (filter->flags & FWPM_FILTER_FLAG_DISABLED) == 0;
+    FwpmFreeMemory0(reinterpret_cast<void**>(&filter));
+    return valid;
+  }
+
+ public:
+  ~PreLogonDynamicGuard() { release(); }
+
+  void release() noexcept {
+    if (engine_) {
+      FwpmEngineClose0(engine_);
+      engine_ = nullptr;
+    }
+    filters_.clear();
+  }
+
+  void ensureArmed() {
+    if (isHealthy()) return;
+    release();
+
+    AppID dhcp(dhcpServicePath());
+    FWPM_SESSION0 session{};
+    session.displayData.name = const_cast<wchar_t*>(L"Clash Party pre-logon dynamic guard");
+    session.flags = FWPM_SESSION_FLAG_DYNAMIC;
+    session.txnWaitTimeoutInMSec = ng::IoTimeoutMs;
+    winCheck(FwpmEngineOpen0(nullptr, RPC_C_AUTHN_WINNT, nullptr, &session, &engine_),
+             "Open pre-logon dynamic WFP session");
+    try {
+      for (auto* key : {&provider_, &sublayer_}) {
+        const auto res = UuidCreate(key);
+        if (res != RPC_S_UUID_LOCAL_ONLY) winCheck(res, "Create pre-logon WFP GUID");
+      }
+      winCheck(FwpmTransactionBegin0(engine_, 0), "Begin pre-logon WFP transaction");
+      try {
+        FWPM_PROVIDER0 provider{};
+        provider.providerKey = provider_;
+        provider.displayData.name = const_cast<wchar_t*>(L"Clash Party pre-logon service guard");
+        winCheck(FwpmProviderAdd0(engine_, &provider, nullptr), "Add pre-logon WFP provider");
+
+        FWPM_SUBLAYER0 sublayer{};
+        sublayer.subLayerKey = sublayer_;
+        sublayer.providerKey = &provider_;
+        sublayer.displayData.name = const_cast<wchar_t*>(L"Clash Party pre-logon service rules");
+        sublayer.weight = 0xFFFD;
+        winCheck(FwpmSubLayerAdd0(engine_, &sublayer, nullptr), "Add pre-logon WFP sublayer");
+
+        std::vector<UINT64> ids;
+        addPreLogonLayerRules(engine_, provider_, sublayer_, 0, FWPM_LAYER_ALE_AUTH_CONNECT_V4, false, dhcp.value, &ids);
+        addPreLogonLayerRules(engine_, provider_, sublayer_, 0, FWPM_LAYER_ALE_AUTH_CONNECT_V6, true, dhcp.value, &ids);
+        addPreLogonLayerRules(engine_, provider_, sublayer_, 0, FWPM_LAYER_ALE_AUTH_RECV_ACCEPT_V4, false, dhcp.value, &ids);
+        addPreLogonLayerRules(engine_, provider_, sublayer_, 0, FWPM_LAYER_ALE_AUTH_RECV_ACCEPT_V6, true, dhcp.value, &ids);
+        winCheck(FwpmTransactionCommit0(engine_), "Commit pre-logon WFP transaction");
+        filters_ = std::move(ids);
+      } catch (...) {
+        FwpmTransactionAbort0(engine_);
+        throw;
+      }
+    } catch (...) {
+      release();
+      throw;
+    }
+  }
+};
+
+SERVICE_STATUS_HANDLE g_bootServiceStatusHandle = nullptr;
+HANDLE g_bootStopEvent = nullptr;
+
+void reportBootServiceState(DWORD state, DWORD win32ExitCode = NO_ERROR, DWORD waitHint = 0) {
+  if (!g_bootServiceStatusHandle) return;
+  SERVICE_STATUS status{};
+  status.dwServiceType = SERVICE_WIN32_OWN_PROCESS;
+  status.dwCurrentState = state;
+  status.dwControlsAccepted = (state == SERVICE_RUNNING) ? (SERVICE_ACCEPT_STOP | SERVICE_ACCEPT_SHUTDOWN) : 0;
+  status.dwWin32ExitCode = win32ExitCode;
+  status.dwWaitHint = waitHint;
+  SetServiceStatus(g_bootServiceStatusHandle, &status);
+}
+
+DWORD WINAPI bootServiceCtrlHandler(DWORD control, DWORD eventType, LPVOID eventData, LPVOID context) {
+  (void)eventType;
+  (void)eventData;
+  (void)context;
+  switch (control) {
+    case SERVICE_CONTROL_STOP:
+    case SERVICE_CONTROL_SHUTDOWN:
+      reportBootServiceState(SERVICE_STOP_PENDING, NO_ERROR, 3000);
+      if (g_bootStopEvent) SetEvent(g_bootStopEvent);
+      return NO_ERROR;
+    case SERVICE_CONTROL_INTERROGATE:
+      return NO_ERROR;
+    default:
+      return ERROR_CALL_NOT_IMPLEMENTED;
+  }
+}
+
+void WINAPI bootServiceMain(DWORD argc, LPWSTR* argv) {
+  (void)argc;
+  (void)argv;
+  g_bootServiceStatusHandle = RegisterServiceCtrlHandlerExW(BootServiceName, bootServiceCtrlHandler, nullptr);
+  if (!g_bootServiceStatusHandle) return;
+
+  reportBootServiceState(SERVICE_START_PENDING, NO_ERROR, 3000);
+  Handle stopEvent(CreateEventW(nullptr, TRUE, FALSE, nullptr));
+  if (!stopEvent.valid()) {
+    reportBootServiceState(SERVICE_STOPPED, GetLastError());
+    return;
+  }
+  g_bootStopEvent = stopEvent.value;
+  reportBootServiceState(SERVICE_RUNNING);
+
+  PreLogonDynamicGuard guard;
+  while (WaitForSingleObject(stopEvent.value, 500) == WAIT_TIMEOUT) {
+    if (isBootDisabled() || runtimeGuardOwnerPresent()) {
+      guard.release();
+      continue;
+    }
+    try {
+      guard.ensureArmed();
+    } catch (...) {
+      // BFE may be restarting; retry on the next tick.
+      guard.release();
+    }
+  }
+
+  guard.release();
+  g_bootStopEvent = nullptr;
+  reportBootServiceState(SERVICE_STOPPED);
+}
+
+int runBootService() {
+  SERVICE_TABLE_ENTRYW table[] = {
+      {const_cast<LPWSTR>(BootServiceName), bootServiceMain},
+      {nullptr, nullptr},
+  };
+  if (!StartServiceCtrlDispatcherW(table)) {
+    winCheck(GetLastError(), "Start ClashPartyBootGuard service dispatcher");
+  }
+  return 0;
+}
+
+void stopServiceIfRunning(SC_HANDLE service) {
+  SERVICE_STATUS status{};
+  if (ControlService(service, SERVICE_CONTROL_STOP, &status)) {
+    for (int i = 0; i < 30; ++i) {
+      if (!QueryServiceStatus(service, &status) || status.dwCurrentState == SERVICE_STOPPED) break;
+      Sleep(200);
+    }
+  }
+}
+
+std::string bootStatusJson() {
+  bool installed = false;
+  bool running = false;
+  ScHandle scm(OpenSCManagerW(nullptr, nullptr, SC_MANAGER_CONNECT));
+  if (scm.valid()) {
+    ScHandle service(OpenServiceW(scm.value, BootServiceName, SERVICE_QUERY_STATUS));
+    if (service.valid()) {
+      installed = true;
+      SERVICE_STATUS status{};
+      if (QueryServiceStatus(service.value, &status)) {
+        running = (status.dwCurrentState == SERVICE_RUNNING || status.dwCurrentState == SERVICE_START_PENDING);
+      }
+    }
+  }
+  const std::size_t filterCount = countBootTimeFilters();
+  const bool disabled = isBootDisabled();
+  std::ostringstream out;
+  out << "{\"protocolVersion\":1,\"serviceInstalled\":" << (installed ? "true" : "false")
+      << ",\"serviceRunning\":" << (running ? "true" : "false")
+      << ",\"bootFiltersInstalled\":" << (filterCount > 0 ? "true" : "false")
+      << ",\"bootFilterCount\":" << filterCount
+      << ",\"disabled\":" << (disabled ? "true" : "false") << '}';
+  return out.str();
+}
+
+int installBootGuardService() {
+  setBootDisabled(false);
+  installBootTimeFilters();
+
+  const std::wstring binaryPath = L"\"" + selfPath() + L"\" --service";
+  ScHandle scm(OpenSCManagerW(nullptr, nullptr, SC_MANAGER_CONNECT | SC_MANAGER_CREATE_SERVICE));
+  if (!scm.valid()) winCheck(GetLastError(), "Open Service Control Manager");
+
+  ScHandle service(OpenServiceW(scm.value, BootServiceName, SERVICE_ALL_ACCESS));
+  if (!service.valid()) {
+    service = ScHandle(CreateServiceW(
+        scm.value, BootServiceName, BootServiceDisplayName, SERVICE_ALL_ACCESS,
+        SERVICE_WIN32_OWN_PROCESS, SERVICE_AUTO_START, SERVICE_ERROR_NORMAL, binaryPath.c_str(),
+        nullptr, nullptr, L"BFE\0", nullptr, nullptr));
+    if (!service.valid()) winCheck(GetLastError(), "Create ClashPartyBootGuard service");
+  } else {
+    if (!ChangeServiceConfigW(service.value, SERVICE_WIN32_OWN_PROCESS, SERVICE_AUTO_START,
+                              SERVICE_ERROR_NORMAL, binaryPath.c_str(), nullptr, nullptr, L"BFE\0",
+                              nullptr, nullptr, BootServiceDisplayName)) {
+      winCheck(GetLastError(), "Update ClashPartyBootGuard service config");
+    }
+  }
+
+  SC_ACTION actions[3] = {
+      {SC_ACTION_RESTART, 5000},
+      {SC_ACTION_RESTART, 5000},
+      {SC_ACTION_NONE, 0},
+  };
+  SERVICE_FAILURE_ACTIONSW failureActions{};
+  failureActions.dwResetPeriod = 86400;
+  failureActions.cActions = 3;
+  failureActions.lpsaActions = actions;
+  ChangeServiceConfig2W(service.value, SERVICE_CONFIG_FAILURE_ACTIONS, &failureActions);
+
+  if (!StartServiceW(service.value, 0, nullptr)) {
+    const DWORD err = GetLastError();
+    if (err != ERROR_SERVICE_ALREADY_RUNNING) {
+      winCheck(err, "Start ClashPartyBootGuard service");
+    }
+  }
+  std::cout << bootStatusJson() << '\n';
+  return 0;
+}
+
+int disableBootGuard() {
+  setBootDisabled(true);
+  removeBootTimeFilters();
+  ScHandle scm(OpenSCManagerW(nullptr, nullptr, SC_MANAGER_CONNECT));
+  if (scm.valid()) {
+    ScHandle service(OpenServiceW(scm.value, BootServiceName, SERVICE_STOP | SERVICE_QUERY_STATUS));
+    if (service.valid()) stopServiceIfRunning(service.value);
+  }
+  std::cout << bootStatusJson() << '\n';
+  return 0;
+}
+
+int uninstallBootGuardService() {
+  ScHandle scm(OpenSCManagerW(nullptr, nullptr, SC_MANAGER_CONNECT));
+  if (scm.valid()) {
+    ScHandle service(OpenServiceW(scm.value, BootServiceName, SERVICE_STOP | SERVICE_QUERY_STATUS | DELETE));
+    if (service.valid()) {
+      stopServiceIfRunning(service.value);
+      if (!DeleteService(service.value)) {
+        const DWORD err = GetLastError();
+        if (err != ERROR_SERVICE_MARKED_FOR_DELETE) {
+          winCheck(err, "Delete ClashPartyBootGuard service");
+        }
+      }
+    }
+  }
+  removeBootTimeFilters();
+  setBootDisabled(false);
+  std::cout << bootStatusJson() << '\n';
+  return 0;
+}
 }  // namespace
 
 int wmain(int argc, wchar_t** argv) {
@@ -673,9 +1259,19 @@ int wmain(int argc, wchar_t** argv) {
       std::cout << "{\"protocolVersion\":1,\"selfTest\":\"passed\",\"cases\":" << ng::selfTest() << "}\n";
       return 0;
     }
+    if (argc == 2 && std::wstring(argv[1]) == L"--service") {
+      return runBootService();
+    }
     const auto sid = elevatedUser(GetCurrentProcess());
     if (argc == 2 && std::wstring(argv[1]) == L"start") return start(sid);
     if (argc == 2 && std::wstring(argv[1]) == L"serve") { serve(sid); return 0; }
+    if (argc == 2 && std::wstring(argv[1]) == L"boot-status") {
+      std::cout << bootStatusJson() << '\n';
+      return 0;
+    }
+    if (argc == 2 && std::wstring(argv[1]) == L"install-boot-guard") return installBootGuardService();
+    if (argc == 2 && std::wstring(argv[1]) == L"boot-disable") return disableBootGuard();
+    if (argc == 2 && std::wstring(argv[1]) == L"uninstall-boot-guard") return uninstallBootGuardService();
     return client(arguments(argc, argv), sid);
   } catch (const std::exception& error) {
     std::cout << errorJson(error) << '\n';

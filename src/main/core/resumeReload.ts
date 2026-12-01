@@ -2,6 +2,7 @@ export const DEFAULT_RESUME_RELOAD_DELAY_MS = 5000
 export const DEFAULT_RESUME_RETRY_DELAYS_MS = [10_000, 25_000] as const
 
 export interface ResumeReloadDeps {
+  reasonLabel?: string
   initialDelayMs?: number
   retryDelaysMs?: readonly number[]
   hasCoreProcess: () => boolean
@@ -24,10 +25,12 @@ export class ResumeReloadCoordinator {
   private generation = 0
   private readonly initialDelayMs: number
   private readonly retryDelaysMs: readonly number[]
+  private readonly reasonLabel: string
 
   constructor(private readonly deps: ResumeReloadDeps) {
     this.initialDelayMs = deps.initialDelayMs ?? DEFAULT_RESUME_RELOAD_DELAY_MS
     this.retryDelaysMs = deps.retryDelaysMs ?? DEFAULT_RESUME_RETRY_DELAYS_MS
+    this.reasonLabel = deps.reasonLabel ?? 'system resume'
   }
 
   schedule(): void {
@@ -91,7 +94,7 @@ export class ResumeReloadCoordinator {
       try {
         await this.deps.reloadConfig()
         if (targetGeneration !== this.generation) return
-        this.deps.onLog('info', 'Reloaded core config after system resume')
+        this.deps.onLog('info', `Reloaded core config after ${this.reasonLabel}`)
         this.deps.notifyStateChanged()
       } catch (error) {
         if (targetGeneration !== this.generation) return
@@ -101,14 +104,14 @@ export class ResumeReloadCoordinator {
         if (!guardConfirmed) {
           this.deps.onLog(
             'error',
-            'Failed to reload core config after system resume and network protection is unconfirmed; keeping fail-closed DNS',
+            `Failed to reload core config after ${this.reasonLabel} and network protection is unconfirmed; keeping fail-closed DNS`,
             error
           )
           this.deps.notifyStateChanged()
         } else {
           this.deps.onLog(
             'warn',
-            'Failed to reload core config after system resume (protection remains active)',
+            `Failed to reload core config after ${this.reasonLabel} (protection remains active)`,
             error
           )
         }
@@ -116,7 +119,7 @@ export class ResumeReloadCoordinator {
         if (attemptIndex >= this.retryDelaysMs.length) {
           this.deps.onLog(
             'error',
-            'Exhausted system resume reload retries; keeping current fail-closed state'
+            `Exhausted ${this.reasonLabel} reload retries; keeping current fail-closed state`
           )
           this.deps.notifyStateChanged()
           return
@@ -141,16 +144,16 @@ export class ResumeReloadCoordinator {
       try {
         this.deps.onLog(
           'warn',
-          'Retrying protected core restart after unconfirmed system resume guard'
+          `Retrying protected core restart after unconfirmed ${this.reasonLabel} guard`
         )
         await this.deps.restartCoreProtected()
         if (targetGeneration !== this.generation) return
-        this.deps.onLog('info', 'Recovered core after system resume restart fallback')
+        this.deps.onLog('info', `Recovered core after ${this.reasonLabel} restart fallback`)
         this.deps.notifyStateChanged()
       } catch (error) {
         this.deps.onLog(
           'error',
-          'Protected core restart fallback failed after system resume; keeping fail-closed DNS',
+          `Protected core restart fallback failed after ${this.reasonLabel}; keeping fail-closed DNS`,
           error
         )
         this.deps.notifyStateChanged()

@@ -8,6 +8,7 @@ enum ImportedConfigKind: String {
   case appConfigJSON
   case overrideYAML
   case routingSnapshot
+  case portableBundle
 }
 
 enum ProxyTemplatePreset: String, CaseIterable, Identifiable {
@@ -485,7 +486,10 @@ final class ConsoleViewModel: ObservableObject {
     }
   }
   @Published var version: String
-  @Published var lastExportPath: String? {
+  @Published var lastExportPath: String?
+  @Published var portableSyncStatusMessage: String?
+  @Published var pendingEncryptedPortableData: Data?
+  @Published var pendingLanSyncDescriptor: LanSyncQRDescriptor? {
     didSet {
       refreshSettingsPresentation()
       refreshProfilesPresentation()
@@ -1785,6 +1789,16 @@ final class ConsoleViewModel: ObservableObject {
       }
 
       do {
+        if kind == .portableBundle {
+          let data = try Data(contentsOf: url)
+          if PortableBundleService.isEncryptedEnvelopeData(data) {
+            self.pendingEncryptedPortableData = data
+            self.portableSyncStatusMessage = "检测到加密便携包，请输入解密口令。"
+          } else {
+            self.applyPortableBundleData(data, passphrase: nil)
+          }
+          return
+        }
         let text = try await Self.readTextFile(at: url)
         self.applyImportedText(
           text,
@@ -1798,6 +1812,98 @@ final class ConsoleViewModel: ObservableObject {
         self.lastError = error.localizedDescription
       }
     }
+  }
+
+  func applyPortableBundleData(_ data: Data, passphrase: String?) {
+    lastError = nil
+    do {
+      let bundle = try PortableBundleService.decodeBundle(from: data, passphrase: passphrase)
+      applyDecodedPortableBundle(bundle, sourceLabel: "便携配置包")
+      pendingEncryptedPortableData = nil
+    } catch {
+      lastError = error.localizedDescription
+    }
+  }
+
+  func handleScannedLanSyncURI(_ rawURI: String) {
+    lastError = nil
+    portableSyncStatusMessage = nil
+    do {
+      let descriptor = try PortableBundleService.parseLanSyncURI(rawURI)
+      if descriptor.requiresPassphrase {
+        pendingLanSyncDescriptor = descriptor
+        portableSyncStatusMessage = "该局域网同步包已加口令加密，请输入口令以完成拉取。"
+      } else {
+        completeLanSync(descriptor: descriptor, passphrase: nil)
+      }
+    } catch {
+      lastError = error.localizedDescription
+    }
+  }
+
+  func completeLanSync(descriptor: LanSyncQRDescriptor, passphrase: String?) {
+    lastError = nil
+    isBusy = true
+    portableSyncStatusMessage = "正在从局域网拉取并解密便携配置包…"
+    Task { [weak self] in
+      guard let self else { return }
+      defer { self.isBusy = false }
+      do {
+        let bundle = try await PortableBundleService.fetchLanSyncBundle(
+          descriptor: descriptor,
+          passphrase: passphrase
+        )
+        self.pendingLanSyncDescriptor = nil
+        self.applyDecodedPortableBundle(bundle, sourceLabel: "局域网扫码")
+      } catch {
+        self.lastError = error.localizedDescription
+        self.portableSyncStatusMessage = nil
+      }
+    }
+  }
+
+  func exportPortableBundle(passphrase: String?) {
+    lastError = nil
+    portableSyncStatusMessage = nil
+    let trimmedPass = passphrase?.trimmingCharacters(in: .whitespacesAndNewlines)
+    let effectivePass = (trimmedPass?.isEmpty == false) ? trimmedPass : nil
+    do {
+      let data = try PortableBundleService.exportBundleData(
+        from: currentInput(),
+        profileName: exportBundleName.isEmpty ? "ClashParty-iOS" : exportBundleName,
+        passphrase: effectivePass
+      )
+      guard let documents = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first else {
+        throw PortableBundleError.invalidJSON
+      }
+      let formatter = DateFormatter()
+      formatter.dateFormat = "yyyyMMdd-HHmmss"
+      let ext = effectivePass != nil ? "cpbundle.enc" : "cpbundle"
+      let fileName = "ClashParty-iOS-\(formatter.string(from: .now)).\(ext)"
+      let dest = documents.appendingPathComponent(fileName)
+      try data.write(to: dest, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
+      lastExportPath = dest.path
+      portableSyncStatusMessage = "已导出\(effectivePass != nil ? "加密" : "")便携包到「我的 iPhone → Clash Party/\(fileName)」。"
+    } catch {
+      lastError = error.localizedDescription
+    }
+  }
+
+  private func applyDecodedPortableBundle(_ bundle: PortableBundlePayload, sourceLabel: String) {
+    let summary = PortableBundleService.mergeIntoIOSProfileYAML(
+      existingYaml: profileYaml,
+      bundle: bundle
+    )
+    applyImportedText(
+      summary.mergedProfileYaml,
+      to: .profileYAML,
+      remoteSource: nil,
+      replaceRemoteSource: false,
+      saveToProfileLibraryAfterPersist: true,
+      importReason: "Incrementally merged portable bundle '\(bundle.profileName)' from \(bundle.sourcePlatform)."
+    )
+    portableSyncStatusMessage =
+      "\(sourceLabel)增量合并完成：新增 \(summary.addedProxies.count) / 更新 \(summary.updatedProxies.count) 个节点，新增 \(summary.addedGroups.count) / 更新 \(summary.updatedGroups.count) 个策略组，新增 \(summary.addedRules.count) 条规则（iOS 防泄漏规则与 DNS 保护已保留）。"
   }
 
   private func refreshDerivedStateAsync() {
@@ -3321,7 +3427,7 @@ final class ConsoleViewModel: ObservableObject {
       appConfigJson = text
     case .overrideYAML:
       overrideYaml = text
-    case .routingSnapshot:
+    case .routingSnapshot, .portableBundle:
       return
     }
 

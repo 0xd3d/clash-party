@@ -5,6 +5,19 @@ import { app, ipcMain } from 'electron'
 import i18next from 'i18next'
 import { previewProtectionSetup, applyProtectionSetup } from '../privacy/setup'
 import {
+  inspectWindowsBootLeakGuard,
+  installWindowsBootLeakGuard,
+  disableWindowsBootLeakGuard,
+  uninstallWindowsBootLeakGuard
+} from '../core/windowsBootLeakGuard'
+import {
+  exportPortableBundleFile,
+  importPortableBundleFile,
+  startPortableLanSync,
+  stopPortableLanSync,
+  getPortableLanSyncStatus
+} from '../resolve/portableBundleIpc'
+import {
   mihomoChangeProxy,
   mihomoCloseAllConnections,
   mihomoCloseConnection,
@@ -276,8 +289,17 @@ const asyncHandlers: Record<string, AsyncFn> = {
   applyProtectionSetup,
   configureNetworkProtection,
   syncBootLeakPolicy,
+  inspectWindowsBootLeakGuard,
+  installWindowsBootLeakGuard,
+  disableWindowsBootLeakGuard,
+  uninstallWindowsBootLeakGuard,
   exportWebRTCGuard,
   exportIosRoutingSnapshot,
+  exportPortableBundleFile,
+  importPortableBundleFile,
+  startPortableLanSync,
+  stopPortableLanSync,
+  getPortableLanSyncStatus,
   // Mihomo API
   mihomoVersion,
   mihomoCloseConnection,

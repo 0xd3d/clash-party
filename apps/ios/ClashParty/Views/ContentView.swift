@@ -90,7 +90,7 @@ private struct ConsoleRootView: View {
     }
     .fileImporter(
       isPresented: $showingImporter,
-      allowedContentTypes: [.plainText, .json]
+      allowedContentTypes: [.plainText, .json, .data]
     ) { result in
       if case .success(let url) = result {
         viewModel.importTextFile(from: url, kind: importKind)

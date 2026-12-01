@@ -63,6 +63,13 @@ Function un.DeleteUserDataPageLeave
 FunctionEnd
 
 !macro customUnInstall
+  # Clean up optional Windows pre-logon boot-leak guard service and boot-time WFP filters
+  # so uninstalling never leaves stale filters or an orphaned service behind.
+  IfFileExists "$INSTDIR\resources\files\party.mihomo.network-guard.exe" 0 +2
+    nsExec::ExecToLog '"$INSTDIR\resources\files\party.mihomo.network-guard.exe" uninstall-boot-guard'
+  nsExec::ExecToLog '"$SYSDIR\sc.exe" stop ClashPartyBootGuard'
+  nsExec::ExecToLog '"$SYSDIR\sc.exe" delete ClashPartyBootGuard'
+
   ${If} $deleteUserData == "1"
     # Electron user data is always stored for the current user.
     ${If} $installMode == "all"

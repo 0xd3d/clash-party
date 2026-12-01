@@ -20,6 +20,7 @@ import {
 } from '../config'
 import { startSSIDCheck } from '../sys/ssid'
 import { initResumeRecovery } from '../sys/resume'
+import { initNetworkInterfaceWatcher } from '../sys/networkInterfaceWatcher'
 import i18next, { resources } from '../../shared/i18n'
 import {
   DEFAULT_MIHOMO_LAN_ALLOWED_IPS,
@@ -501,7 +502,11 @@ export async function initSystemProxy(): Promise<void> {
 export async function init(): Promise<void> {
   initResumeRecovery()
 
-  const initTasks: Promise<void>[] = [ensureRuntimeFiles(), startSSIDCheck()]
+  const initTasks: Promise<void>[] = [
+    ensureRuntimeFiles(),
+    startSSIDCheck(),
+    initNetworkInterfaceWatcher()
+  ]
 
   if (process.platform !== 'win32' && process.platform !== 'darwin')
     initTasks.push(initSystemProxy())

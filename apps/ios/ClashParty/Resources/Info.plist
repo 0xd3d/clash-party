@@ -26,6 +26,10 @@
 	<true/>
 	<key>LSSupportsOpeningDocumentsInPlace</key>
 	<true/>
+	<key>NSCameraUsageDescription</key>
+	<string>用于扫描桌面端 Clash Party 生成的局域网配置同步二维码。</string>
+	<key>NSLocalNetworkUsageDescription</key>
+	<string>用于在局域网内从桌面端 Clash Party 安全拉取一次性配置同步包。</string>
 	<key>UIApplicationSceneManifest</key>
 	<dict>
 		<key>UIApplicationSupportsMultipleScenes</key>

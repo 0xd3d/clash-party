@@ -7,6 +7,8 @@ import { getAppConfig } from './config'
 import { stopCoreForExit, cleanupCoreWatcher } from './core/manager'
 import { primeAdminPrivilegesCache } from './core/admin'
 import { triggerSysProxy, disableSysProxySync } from './sys/sysproxy'
+import { cleanupNetworkInterfaceWatcher } from './sys/networkInterfaceWatcher'
+import { sharedLanPortableSyncServer } from './resolve/portableSyncServer'
 import { closeTrafficUsage } from './traffic/recorder'
 import { exePath } from './utils/dirs'
 import { saveMainWindowState } from './window'
@@ -105,13 +107,18 @@ export function setupAppLifecycle(): void {
       saveMainWindowState() // 硬退出补一次落盘
 
       cleanupCoreWatcher()
+      cleanupNetworkInterfaceWatcher()
 
       if (process.platform !== 'darwin') {
         disableSysProxySync()
         sysProxyDisabled = true
       }
 
-      const cleanupTasks: Promise<unknown>[] = [stopCoreForExit(), closeTrafficUsage()]
+      const cleanupTasks: Promise<unknown>[] = [
+        stopCoreForExit(),
+        closeTrafficUsage(),
+        sharedLanPortableSyncServer.stop()
+      ]
       if (process.platform === 'darwin') {
         const { sysProxy } = await getAppConfig()
         if (sysProxy?.enable) {

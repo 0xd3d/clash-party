@@ -1307,11 +1307,68 @@ const resumeReloadCoordinator = new ResumeReloadCoordinator({
 export function handleSystemResume(): void {
   // 唤醒瞬间物理网卡通常还没重新连上，auto-detect-interface 会认到错误的出口，
   // 等一小会儿再重载。
+  interfaceReloadCoordinator.cancel()
   resumeReloadCoordinator.schedule()
 }
 
 export function cancelSystemResumeReload(): void {
   resumeReloadCoordinator.cancel()
+  interfaceReloadCoordinator.cancel()
+}
+
+const interfaceReloadCoordinator = new ResumeReloadCoordinator({
+  reasonLabel: 'primary interface change',
+  initialDelayMs: 1500,
+  retryDelaysMs: [4000, 10_000],
+  hasCoreProcess: () =>
+    hasCoreProcess() && coreOperationPhase === 'ready' && !isRestarting && !pendingRestart,
+  isTunEnabled: async () => {
+    const appConfig = await getAppConfig()
+    if (appConfig.operationMode === 'simple') {
+      return Boolean((await getRuntimeConfig()).tun?.enable)
+    }
+    return Boolean((await getControledMihomoConfig()).tun?.enable)
+  },
+  isNetworkProtectionEnabled: async () => {
+    const appConfig = await getAppConfig()
+    return appConfig.networkProtection === true
+  },
+  reloadConfig: () => mihomoHotReloadConfig(),
+  inspectGuard: async () => {
+    if (!['darwin', 'win32'].includes(process.platform)) return true
+    const corePid = getCurrentCorePID()
+    if (!corePid) return false
+    const status = await inspectNetworkGuard()
+    return Boolean(
+      status.active &&
+      status.corePid === corePid &&
+      status.trafficLease !== false &&
+      status.coreAlive !== false
+    )
+  },
+  restartCoreProtected: () => trackCoreRestart(() => restartCoreOnce(true)),
+  notifyStateChanged: () => {
+    mainWindow?.webContents.send('appConfigUpdated')
+  },
+  onLog: (level, message, detail) => {
+    if (detail !== undefined) managerLogger[level](message, detail)
+    else managerLogger[level](message)
+  }
+})
+
+export function handlePrimaryInterfaceChange(
+  previousInterface: string,
+  nextInterface: string
+): void {
+  if (!hasCoreProcess() || coreOperationPhase !== 'ready' || isRestarting || pendingRestart) return
+  managerLogger.info(
+    `Scheduling core hot-reload after macOS primary interface switch (${previousInterface} -> ${nextInterface})`
+  )
+  interfaceReloadCoordinator.schedule()
+}
+
+export function cancelPrimaryInterfaceReload(): void {
+  interfaceReloadCoordinator.cancel()
 }
 
 // 保持核心运行

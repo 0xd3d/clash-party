@@ -2,6 +2,7 @@ import { TitleBarOverlayOptions } from 'electron'
 import type { ProtectionSetupPreview, ProtectionSetupResult } from '../../../shared/protectionSetup'
 import type { PrivacyProtectionReport } from '../../../shared/privacyAudit'
 import type { TrafficReadinessState } from '../../../shared/trafficReadiness'
+import type { PortableBundlePlatform } from '../../../shared/portableBundle'
 import type {
   TrafficUsageAggregate,
   TrafficUsageBreakdownQuery,
@@ -9,6 +10,49 @@ import type {
   TrafficUsageImportBatch,
   TrafficUsageOverview
 } from '../../../shared/trafficUsage'
+
+export interface WindowsBootLeakGuardStatus {
+  protocolVersion: number
+  serviceInstalled: boolean
+  serviceRunning: boolean
+  bootFiltersInstalled: boolean
+  bootFilterCount: number
+  disabled: boolean
+}
+
+export interface ExportPortableBundleResult {
+  filePath: string
+  encrypted: boolean
+  proxyCount: number
+  groupCount: number
+  ruleCount: number
+}
+
+export interface ImportPortableBundleResult {
+  canceled?: boolean
+  needsPassphrase?: boolean
+  filePath?: string
+  profileId?: string
+  profileName?: string
+  sourcePlatform?: PortableBundlePlatform
+  addedProxies?: string[]
+  updatedProxies?: string[]
+  addedGroups?: string[]
+  updatedGroups?: string[]
+  addedRules?: string[]
+  skippedPlatformRules?: string[]
+}
+
+export interface ActiveLanSyncSession {
+  id: string
+  uri: string
+  url: string
+  lanIp: string
+  port: number
+  expiresAt: string
+  requiresPassphrase: boolean
+  consumed: boolean
+}
 
 function checkIpcError<T>(response: unknown): T {
   if (response && typeof response === 'object' && 'invokeError' in response) {
@@ -32,10 +76,30 @@ interface IpcApi {
     protectPublicUDP?: boolean
   }) => Promise<void>
   syncBootLeakPolicy: () => Promise<void>
+  inspectWindowsBootLeakGuard: () => Promise<WindowsBootLeakGuardStatus>
+  installWindowsBootLeakGuard: () => Promise<WindowsBootLeakGuardStatus>
+  disableWindowsBootLeakGuard: () => Promise<WindowsBootLeakGuardStatus>
+  uninstallWindowsBootLeakGuard: () => Promise<WindowsBootLeakGuardStatus>
   inspectPrivacyProtection: () => Promise<PrivacyProtectionReport>
   inspectTrafficReadiness: () => Promise<{ state: TrafficReadinessState }>
   exportWebRTCGuard: () => Promise<string | null>
   exportIosRoutingSnapshot: () => Promise<string | null>
+  exportPortableBundleFile: (options?: {
+    profileId?: string
+    passphrase?: string
+  }) => Promise<ExportPortableBundleResult | null>
+  importPortableBundleFile: (options?: {
+    profileId?: string
+    filePath?: string
+    passphrase?: string
+  }) => Promise<ImportPortableBundleResult>
+  startPortableLanSync: (options?: {
+    profileId?: string
+    passphrase?: string
+    ttlSeconds?: number
+  }) => Promise<ActiveLanSyncSession>
+  stopPortableLanSync: () => Promise<void>
+  getPortableLanSyncStatus: () => Promise<ActiveLanSyncSession | null>
   // Mihomo API
   mihomoVersion: () => Promise<IMihomoVersion>
   mihomoCloseConnection: (id: string) => Promise<void>
@@ -301,10 +365,19 @@ export const {
   inspectTrafficReadiness,
   configureNetworkProtection,
   syncBootLeakPolicy,
+  inspectWindowsBootLeakGuard,
+  installWindowsBootLeakGuard,
+  disableWindowsBootLeakGuard,
+  uninstallWindowsBootLeakGuard,
   previewProtectionSetup,
   applyProtectionSetup,
   exportWebRTCGuard,
   exportIosRoutingSnapshot,
+  exportPortableBundleFile,
+  importPortableBundleFile,
+  startPortableLanSync,
+  stopPortableLanSync,
+  getPortableLanSyncStatus,
   // Mihomo API
   mihomoVersion,
   mihomoCloseConnection,

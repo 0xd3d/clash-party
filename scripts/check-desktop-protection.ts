@@ -408,6 +408,50 @@ try {
     )
     assert(directUDP === before, 'Unsupported UDP skipped the proxy into DIRECT')
   })
+
+  // Verify Hysteria2 + fallback proxy group loads cleanly under protection policy
+  // and keeps DNS & STUN(3478/5349) fail-closed without escaping to DIRECT.
+  const hy2Fallback = base()
+  hy2Fallback.proxies = [
+    {
+      name: 'Node-Hy2',
+      type: 'hysteria2',
+      server: '127.0.0.1',
+      port: 1,
+      password: 'fixture-password',
+      sni: 'www.cloudflare.com'
+    },
+    { name: 'Node', type: 'socks5', server: '127.0.0.1', port: proxy, udp: false }
+  ]
+  hy2Fallback['proxy-groups'] = [
+    { name: 'Protected', type: 'select', proxies: ['AutoFallback', 'Node-Hy2', 'Node'] },
+    {
+      name: 'AutoFallback',
+      type: 'fallback',
+      proxies: ['Node-Hy2', 'Node'],
+      url: 'https://www.gstatic.com/generate_204',
+      interval: 300
+    }
+  ]
+  hy2Fallback.tun = { enable: true, device: 'fixture' }
+  attachDomesticRuleProviders(hy2Fallback)
+  applyNetworkProtectionPolicy(hy2Fallback as unknown as IMihomoConfig, {
+    networkProtection: true,
+    networkProtectionPublicUDP: true,
+    autoSetDNS: true
+  })
+  const generatedRules = Array.isArray(hy2Fallback.rules) ? (hy2Fallback.rules as string[]) : []
+  assert(
+    generatedRules.some((r) => r.includes('DST-PORT,3478,REJECT')) &&
+      generatedRules.some((r) => r.includes('DST-PORT,5349,REJECT')),
+    'STUN/WebRTC protection rules (3478/5349) were not generated'
+  )
+  await withCore(hy2Fallback, 'hy2-fallback-protected', async (core) => {
+    const before = directDNS
+    await query(core.queryPort)
+    assert(directDNS === before, 'Hysteria2 fallback protected DNS escaped to direct trap')
+  })
+
   process.stdout.write(
     JSON.stringify({
       desktopCoreFixture: 'passed',
@@ -418,7 +462,8 @@ try {
         'empty group DIRECT positive control',
         'empty group fail closed',
         'unsupported UDP DIRECT positive control',
-        'unsupported UDP REJECT fallback'
+        'unsupported UDP REJECT fallback',
+        'hysteria2 fallback group + STUN(3478/5349) fail-closed protection'
       ],
       osFirewallExercised: false,
       currentAppModified: false

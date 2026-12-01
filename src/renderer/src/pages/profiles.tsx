@@ -18,6 +18,7 @@ import ProfileItem from '@renderer/components/profiles/profile-item'
 import PluginItem from '@renderer/components/plugins/plugin-item'
 import PluginInstallModal from '@renderer/components/plugins/plugin-install-modal'
 import EditInfoModal from '@renderer/components/profiles/edit-info-modal'
+import PortableSyncModal from '@renderer/components/profiles/portable-sync-modal'
 import SimpleLocalNodes from '@renderer/components/simple/simple-local-nodes'
 import { useProfileConfig } from '@renderer/hooks/use-profile-config'
 import { useAppConfig } from '@renderer/hooks/use-app-config'
@@ -31,7 +32,7 @@ import {
 } from '@renderer/utils/ipc'
 import type { KeyboardEvent } from 'react'
 import { ReactNode, useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { MdContentPaste, MdUnfoldMore, MdUnfoldLess } from 'react-icons/md'
+import { MdContentPaste, MdUnfoldMore, MdUnfoldLess, MdQrCode2 } from 'react-icons/md'
 import { TbPuzzle } from 'react-icons/tb'
 import {
   DndContext,
@@ -86,6 +87,8 @@ const Profiles: React.FC = () => {
   const [, setNow] = useState(new Date())
   const { pluginConfig, mutatePluginConfig } = usePluginConfig()
   const [showPluginImport, setShowPluginImport] = useState(false)
+  const [showPortableSync, setShowPortableSync] = useState(false)
+  const [portableDropFilePath, setPortableDropFilePath] = useState<string | null>(null)
   const [tab, setTab] = useState<'subscriptions' | 'nodes'>('subscriptions')
   const showSubscriptions = !simpleMode || tab === 'subscriptions'
   const [pluginDropFile, setPluginDropFile] = useState<File | null>(null)
@@ -252,6 +255,10 @@ const Profiles: React.FC = () => {
           } catch (e) {
             toast.error(String(e))
           }
+        } else if (name.endsWith('.cpbundle') || name.endsWith('.cpbundle.enc')) {
+          const dropPath = window.api.webUtils.getPathForFile(file)
+          setPortableDropFilePath(dropPath)
+          setShowPortableSync(true)
         } else if (name.endsWith('.cpx')) {
           // .cpx -> plugin install modal (preview + confirm)
           setPluginFileData(null)
@@ -292,6 +299,19 @@ const Profiles: React.FC = () => {
       header={
         showSubscriptions ? (
           <>
+            <Button
+              size="sm"
+              title="跨端便携同步（导出 / 增量导入 / 扫码）"
+              isIconOnly
+              variant="light"
+              className="app-nodrag"
+              onPress={() => {
+                setPortableDropFilePath(null)
+                setShowPortableSync(true)
+              }}
+            >
+              <MdQrCode2 className="text-lg" />
+            </Button>
             <Button
               size="sm"
               title={t('plugins.title')}
@@ -335,6 +355,15 @@ const Profiles: React.FC = () => {
         ) : undefined
       }
     >
+      {showPortableSync && (
+        <PortableSyncModal
+          initialDropFilePath={portableDropFilePath}
+          onClose={() => {
+            setShowPortableSync(false)
+            setPortableDropFilePath(null)
+          }}
+        />
+      )}
       {openInfoImport && (
         <EditInfoModal
           mode="import"
