@@ -53,9 +53,24 @@ describe('immutable fork releases', () => {
     expect(workflow.permissions).toEqual({ contents: 'read' })
     expect(workflow.jobs.plan.permissions).toEqual({ contents: 'write' })
     expect(workflow.jobs.publish.permissions).toEqual({ contents: 'write' })
-    expect(workflow.jobs.publish.needs).toEqual(['release-policy', 'plan', 'checks', 'packages'])
+    expect(workflow.jobs.publish.needs).toEqual([
+      'release-policy',
+      'plan',
+      'checks',
+      'packages',
+      'darwin-arm64',
+      'darwin-arm64-retry'
+    ])
     expect(workflow.jobs.checks.needs).toEqual(['release-policy', 'plan'])
     expect(workflow.jobs.packages.needs).toEqual(['release-policy', 'checks'])
+    expect(workflow.jobs['darwin-arm64'].needs).toEqual(['release-policy', 'checks'])
+    expect(workflow.jobs['darwin-arm64']['runs-on']).toBe('macos-15')
+    expect(workflow.jobs['darwin-arm64-retry']['runs-on']).toBe('macos-15')
+    expect(workflow.jobs['darwin-arm64-retry'].needs).toEqual([
+      'release-policy',
+      'checks',
+      'darwin-arm64'
+    ])
     expect([workflow.jobs.plan.needs].flat()).toEqual(['release-policy'])
     expect(workflow.jobs['release-policy'].needs).toBeUndefined()
     expect([workflow.jobs['fork-push-skip'].needs].flat()).toEqual(['release-policy'])
@@ -66,10 +81,10 @@ describe('immutable fork releases', () => {
     expect(workflow.jobs.packages.permissions).toBeUndefined()
     expect(
       workflow.jobs.packages.strategy.matrix.include.map((v: { runner: string }) => v.runner)
-    ).toEqual(['windows-latest', 'windows-11-arm', 'macos-15-intel', 'macos-latest'])
-    expect(source).toContain(
-      'node scripts/verify-package.mjs ${{ matrix.platform }} ${{ matrix.arch }}'
-    )
+    ).toEqual(['windows-latest', 'windows-11-arm', 'macos-15-intel'])
+    expect(source).toContain('uses: ./.github/actions/package-desktop')
+    expect(source).toContain('Wait for macOS arm64 hosted runner capacity')
+    expect(String(workflow.jobs.publish.if)).toContain('darwin-arm64-retry')
     expect(source).not.toMatch(/write-all|Delete Dev|telegram|AUR|winget|CSC_LINK/)
     expect(workflow.jobs.publish.env.GH_REPO).toBe('${{ github.repository }}')
     expect(workflow.jobs.plan.env.GH_REPO).toBe('${{ github.repository }}')

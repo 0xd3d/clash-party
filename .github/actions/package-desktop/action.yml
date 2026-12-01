@@ -1,0 +1,115 @@
+name: Package desktop
+description: Build and verify one native desktop package on a matching runner
+inputs:
+  platform:
+    required: true
+  arch:
+    required: true
+runs:
+  using: composite
+  steps:
+    - uses: actions/setup-node@v6
+      with:
+        node-version: 22
+        architecture: ${{ inputs.arch }}
+    - uses: pnpm/action-setup@v4
+    - uses: actions/download-artifact@v6
+      with:
+        name: release-metadata
+        path: release-metadata
+    - name: Apply the planned version
+      shell: bash
+      run: node scripts/release-plan.mjs --apply
+    - name: Confirm native runner and prepare resources
+      shell: bash
+      run: |
+        node scripts/verify-package.mjs --host ${{ inputs.platform }} ${{ inputs.arch }}
+        pnpm install --frozen-lockfile
+    - name: Run platform regression tests
+      shell: bash
+      run: pnpm test
+    - name: Verify DNS and UDP containment in each prepared core
+      shell: bash
+      run: |
+        for core in mihomo mihomo-alpha mihomo-smart; do
+          pnpm exec tsx scripts/check-desktop-protection.ts --core "$core"
+        done
+    - name: Build Windows packages
+      if: inputs.platform == 'win32'
+      shell: bash
+      run: pnpm run build:win --${{ inputs.arch }}
+    - name: Mark the portable archive
+      if: inputs.platform == 'win32'
+      shell: pwsh
+      run: |
+        New-Item -Path PORTABLE -ItemType File
+        Get-ChildItem dist/*portable.7z | ForEach-Object {
+          7z a $_.FullName PORTABLE
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+        }
+    - name: Build macOS packages
+      if: inputs.platform == 'darwin'
+      shell: bash
+      run: |
+        chmod +x build/pkg-scripts/preinstall build/pkg-scripts/postinstall
+        pnpm run build:mac --${{ inputs.arch }} -c.mac.identity=-
+    - name: Verify packaged architecture, privacy resources and native module loading
+      shell: bash
+      run: node scripts/verify-package.mjs ${{ inputs.platform }} ${{ inputs.arch }}
+    - name: Generate checksums
+      shell: bash
+      run: pnpm run checksum .pkg setup.exe portable.7z
+    - name: Upload package artifact
+      id: upload_pkg
+      uses: actions/upload-artifact@v6
+      with:
+        name: package-${{ inputs.platform }}-${{ inputs.arch }}
+        path: |
+          dist/*.pkg
+          dist/*setup.exe
+          dist/*portable.7z
+          dist/*.sha256
+          dist/build-manifest-*.json
+        compression-level: 0
+        retention-days: 3
+        if-no-files-found: error
+        overwrite: true
+    - name: Wait before artifact upload retry
+      if: failure() && steps.upload_pkg.conclusion == 'failure'
+      shell: bash
+      run: sleep 45
+    - name: Retry package artifact upload
+      id: upload_pkg_retry
+      if: failure() && steps.upload_pkg.conclusion == 'failure'
+      uses: actions/upload-artifact@v6
+      with:
+        name: package-${{ inputs.platform }}-${{ inputs.arch }}
+        path: |
+          dist/*.pkg
+          dist/*setup.exe
+          dist/*portable.7z
+          dist/*.sha256
+          dist/build-manifest-*.json
+        compression-level: 0
+        retention-days: 3
+        if-no-files-found: error
+        overwrite: true
+    - name: Wait before second artifact upload retry
+      if: failure() && steps.upload_pkg_retry.conclusion == 'failure'
+      shell: bash
+      run: sleep 120
+    - name: Second retry package artifact upload
+      if: failure() && steps.upload_pkg_retry.conclusion == 'failure'
+      uses: actions/upload-artifact@v6
+      with:
+        name: package-${{ inputs.platform }}-${{ inputs.arch }}
+        path: |
+          dist/*.pkg
+          dist/*setup.exe
+          dist/*portable.7z
+          dist/*.sha256
+          dist/build-manifest-*.json
+        compression-level: 0
+        retention-days: 3
+        if-no-files-found: error
+        overwrite: true
