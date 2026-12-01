@@ -72,3 +72,11 @@
 - [ ] **iOS 实机同步新版（带扫码同步）**：将 `58418fe1` 编译出的 `ClashParty.app` 覆盖安装到两台 iPhone，实测「桌面端生成二维码 → iPhone 扫码增量合并」完整链路。
 - [ ] **本地明文凭据扫尾**：Windows 导入完 Hysteria2 配置后，删除 Mac `~/Downloads/` 下临时导出的明文配置以及两台 iPhone `Documents/` 中已导入完成的旧 `.yaml` / `.json` 源文件。
 - [ ] **持续维护约定**：每次修改内核协议、规则模板或服务端 DNS 后，顺序运行 `pnpm run review`、`pnpm test`、`pnpm run check:protection` 与 `pnpm run check:live-leak`，并将结论追加回本目录对应专题文档。
+
+### 4.1 观察期风险备忘（待新版本日常实测后再按需处理，避免过度设计）
+
+- [ ] **iOS `Documents/` 暴露面收敛**：评估将诊断日志（`clashparty-runtime-diagnostics.json` 等）移出对「文件」App 可见的 `Documents/`（迁至 `Library/Application Support/`），或在稳定使用局域网扫码后关闭 `UIFileSharingEnabled`。
+- [ ] **iOS Packet Tunnel 50 MiB 内存上限压测**：实机高并发大文件下载下观察 `ClashPartyTunnel` 峰值 RSS；如逼近 40 MiB，再进一步收紧 `hysteria2.go` 默认连接窗口。
+- [ ] **macOS 网卡热重载冷却窗**：如日常插拔扩展坞遇到接触不良引发高频切换，再给 `interfaceReloadCoordinator` 增加最小冷却窗（如 10 秒内最多触发 1 次）。
+- [ ] **`traffic-usage.db` 定期裁剪与 WAL checkpoint**：本机库体积已达 ~41.7 MB（WAL ~4.2 MB），长期使用若出现流量页变慢或磁盘刷盘偏多，再加按保留天数清理与 `wal_checkpoint(TRUNCATE)`。
+- [ ] **浏览器侧与单机房边界**：确认主力浏览器开启 `webrtc-guard` 并关闭浏览器内置国内 DoH；后续预算允许时在 `⚡ 自动切线` 第 3 位补一台不同机房备用节点消除单点风险。
