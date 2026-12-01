@@ -1,5 +1,10 @@
 import { isIP } from 'node:net'
-import { LOCAL_NETWORKS } from '../../shared/privacyRouting'
+import {
+  LOCAL_NETWORKS,
+  parseAuditRule,
+  publicUDPMatch,
+  splitRuleFields
+} from '../../shared/privacyRouting'
 
 export const QQ_MUSIC_DNS_KEYS = new Set(['aqqmusic.tc.qq.com', '+.stream.qqmusic.qq.com'])
 export const NETEASE_MUSIC_DNS_KEYS = new Set([
@@ -101,6 +106,28 @@ type Entry = {
   'include-all'?: boolean
   'include-all-proxies'?: boolean
   'include-all-providers'?: boolean
+}
+
+/**
+ * Narrowed UDP REJECT rules (e.g. `AND,((NETWORK,UDP),(DST-PORT,443)),REJECT` to stop QUIC-over-QUIC
+ * HTTP/3 stalls) can never leak traffic; hoist them ahead of the blanket `NETWORK,UDP,<target>` rule
+ * so they remain effective when public UDP protection is enabled.
+ */
+function isExplicitPublicUdpRejectRule(raw: string): boolean {
+  const parsed = parseAuditRule(raw)
+  const target = parsed.target.toUpperCase()
+  if (target !== 'REJECT' && target !== 'REJECT-DROP') return false
+  if (parsed.type !== 'AND') return false
+  if (publicUDPMatch(parsed.type, parsed.payload) !== 'possible') return false
+  const payload = parsed.payload.trim()
+  if (!payload.startsWith('(') || !payload.endsWith(')')) return false
+  const children = splitRuleFields(payload.slice(1, -1))
+  return children.some((child) => {
+    const trimmed = child.trim()
+    const inner = trimmed.startsWith('(') && trimmed.endsWith(')') ? trimmed.slice(1, -1) : trimmed
+    const [kind, value = ''] = splitRuleFields(inner)
+    return kind?.toUpperCase() === 'NETWORK' && value.trim().toLowerCase() === 'udp'
+  })
 }
 
 /** A protected target cannot include a DIRECT fallback, opaque providers or cycles. */
@@ -252,6 +279,17 @@ export function applyNetworkProtectionPolicy(profile: IMihomoConfig, settings: S
       resolverHosts.add(encryptedServer(value).host.toLowerCase())
   }
   dns['respect-rules'] = false // Every business upstream is explicitly bound; exceptions remain explicit.
+  const explicitUdpRejectRules =
+    settings.networkProtectionPublicUDP !== false
+      ? Array.from(
+          new Set(
+            ((profile.rules ?? []) as unknown[]).filter(
+              (rule): rule is string =>
+                typeof rule === 'string' && isExplicitPublicUdpRejectRule(rule)
+            )
+          )
+        )
+      : []
   const prefix = [
     // A hardcoded router/LAN resolver must not bypass business DNS through DIRECT.
     ...[53, 853].map((port) => `DST-PORT,${port},${target}`),
@@ -259,7 +297,7 @@ export function applyNetworkProtectionPolicy(profile: IMihomoConfig, settings: S
       .filter((host) => !isIP(host))
       .map((domain) => `DOMAIN-SUFFIX,${domain},${target}`),
     ...[...resolverHosts]
-      .filter((host) => isIP(host))
+      .filter((ip) => isIP(ip))
       .map(
         (ip) =>
           `${ip.includes(':') ? 'IP-CIDR6' : 'IP-CIDR'},${ip}/${ip.includes(':') ? 128 : 32},${target},no-resolve`
@@ -273,6 +311,7 @@ export function applyNetworkProtectionPolicy(profile: IMihomoConfig, settings: S
     DOMESTIC_MEDIA_CHAT_DIRECT_RULE,
     // Whitelist miss: these apps go to the proxy before any later DIRECT rule, including GEOIP,CN.
     domesticMediaChatProxyRule(target),
+    ...explicitUdpRejectRules,
     ...(settings.networkProtectionPublicUDP !== false ? [`NETWORK,UDP,${target}`] : [])
   ]
   const guardedPrefix = prefix.flatMap((rule) => {

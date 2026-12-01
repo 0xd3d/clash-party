@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest'
+import { auditPrivacyConfig } from '../../shared/privacyAudit'
 import {
   applyNetworkProtectionPolicy,
   DOMESTIC_MEDIA_CHAT_DIRECT_RULE,
@@ -201,5 +202,42 @@ describe('protected runtime policy', () => {
     const proxyRule = domesticMediaChatProxyRule('Protected')
     expect(rules.indexOf(DOMESTIC_MEDIA_CHAT_DIRECT_RULE)).toBe(rules.indexOf(proxyRule) - 1)
     expect(rules.indexOf(proxyRule)).toBeLessThan(rules.indexOf('GEOIP,CN,DIRECT'))
+  })
+
+  it('hoists explicit narrowed UDP REJECT rules (e.g. QUIC UDP/443) before blanket NETWORK,UDP idempotently', () => {
+    const value = profile()
+    const quicReject = 'AND,((NETWORK,UDP),(DST-PORT,443)),REJECT'
+    const directAttempt = 'AND,((NETWORK,UDP),(DST-PORT,443)),DIRECT'
+    const domainReject = 'DOMAIN-SUFFIX,ads.example.com,REJECT'
+    const rulesetReject = 'AND,((NETWORK,UDP),(RULE-SET,ads)),REJECT'
+    value.rules = [
+      quicReject,
+      directAttempt,
+      domainReject,
+      rulesetReject,
+      'GEOIP,CN,DIRECT',
+      'MATCH,Protected'
+    ] as unknown as []
+
+    applyNetworkProtectionPolicy(value, enabled)
+    const rules = value.rules as unknown as string[]
+    const quicAt = rules.indexOf(quicReject)
+    const udpProxyAt = rules.indexOf('NETWORK,UDP,Protected')
+    const udpRejectAt = rules.indexOf('NETWORK,UDP,REJECT')
+
+    expect(quicAt).toBeGreaterThan(-1)
+    expect(quicAt).toBe(udpProxyAt - 1)
+    expect(udpRejectAt).toBe(udpProxyAt + 1)
+    expect(rules.filter((r) => r === quicReject)).toHaveLength(1)
+    expect(rules.indexOf(directAttempt)).toBeGreaterThan(udpRejectAt)
+    expect(rules.indexOf(domainReject)).toBeGreaterThan(udpRejectAt)
+    expect(rules.indexOf(rulesetReject)).toBeGreaterThan(udpRejectAt)
+
+    const findings = auditPrivacyConfig(value, 'darwin', { autoSetDNS: true })
+    expect(findings.filter((f) => f.detail === quicReject)).toEqual([])
+
+    const once = structuredClone(value)
+    applyNetworkProtectionPolicy(value, enabled)
+    expect(value).toEqual(once)
   })
 })
