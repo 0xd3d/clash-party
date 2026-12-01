@@ -1822,6 +1822,7 @@ final class ConsoleViewModel: ObservableObject {
       pendingEncryptedPortableData = nil
     } catch {
       lastError = error.localizedDescription
+      portableSyncStatusMessage = "同步失败：\(error.localizedDescription)"
     }
   }
 
@@ -1838,6 +1839,7 @@ final class ConsoleViewModel: ObservableObject {
       }
     } catch {
       lastError = error.localizedDescription
+      portableSyncStatusMessage = "扫码解析失败：\(error.localizedDescription)"
     }
   }
 
@@ -1857,7 +1859,7 @@ final class ConsoleViewModel: ObservableObject {
         self.applyDecodedPortableBundle(bundle, sourceLabel: "局域网扫码")
       } catch {
         self.lastError = error.localizedDescription
-        self.portableSyncStatusMessage = nil
+        self.portableSyncStatusMessage = "局域网拉取失败：\(error.localizedDescription)"
       }
     }
   }
@@ -1886,6 +1888,7 @@ final class ConsoleViewModel: ObservableObject {
       portableSyncStatusMessage = "已导出\(effectivePass != nil ? "加密" : "")便携包到「我的 iPhone → Clash Party/\(fileName)」。"
     } catch {
       lastError = error.localizedDescription
+      portableSyncStatusMessage = "导出失败：\(error.localizedDescription)"
     }
   }
 

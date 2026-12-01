@@ -372,6 +372,7 @@ struct ProfilesPage: View {
   @ObservedObject private var presentation: ProfilesPresentationModel
   let onImportRequested: (ImportedConfigKind) -> Void
   @State private var showingQRScanner = false
+  @State private var pendingScannedQRCode: String?
   @State private var showingDecryptPrompt = false
   @State private var decryptPassphrase = ""
   @State private var showingExportPrompt = false
@@ -505,12 +506,14 @@ struct ProfilesPage: View {
       ) {
         VStack(alignment: .leading, spacing: 12) {
           if let portableStatusText, !portableStatusText.isEmpty {
+            let isError = portableStatusText.contains("失败")
+            let tint = isError ? AppPalette.danger : AppPalette.accent
             Text(portableStatusText)
               .font(.footnote)
-              .foregroundStyle(AppPalette.accent)
+              .foregroundStyle(tint)
               .padding(10)
               .frame(maxWidth: .infinity, alignment: .leading)
-              .background(AppPalette.accent.opacity(0.1), in: RoundedRectangle(cornerRadius: 12))
+              .background(tint.opacity(0.1), in: RoundedRectangle(cornerRadius: 12))
           }
 
           LazyVGrid(columns: actionColumns, spacing: 12) {
@@ -576,13 +579,22 @@ struct ProfilesPage: View {
             }
           }
         }
-        .sheet(isPresented: $showingQRScanner) {
+        .sheet(
+          isPresented: $showingQRScanner,
+          onDismiss: {
+            if let scanned = pendingScannedQRCode {
+              pendingScannedQRCode = nil
+              viewModel.handleScannedLanSyncURI(scanned)
+            }
+          }
+        ) {
           QRCodeScannerSheet(
             onScanned: { code in
+              pendingScannedQRCode = code
               showingQRScanner = false
-              viewModel.handleScannedLanSyncURI(code)
             },
             onCancel: {
+              pendingScannedQRCode = nil
               showingQRScanner = false
             }
           )

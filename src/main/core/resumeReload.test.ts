@@ -138,4 +138,38 @@ describe('ResumeReloadCoordinator', () => {
       expect.stringContaining('Exhausted system resume reload retries')
     )
   })
+
+  it('queues one trailing run when rescheduleIfInFlight is enabled and an interface flips mid-restart', async () => {
+    let resolveFirst!: () => void
+    const reloadConfig = vi
+      .fn()
+      .mockImplementationOnce(
+        () =>
+          new Promise<void>((resolve) => {
+            resolveFirst = resolve
+          })
+      )
+      .mockResolvedValueOnce(undefined)
+    const deps = createDeps({
+      reasonLabel: 'primary interface change',
+      initialDelayMs: 1500,
+      rescheduleIfInFlight: true,
+      reloadConfig
+    })
+    const coordinator = new ResumeReloadCoordinator(deps)
+
+    coordinator.schedule()
+    await vi.advanceTimersByTimeAsync(1500)
+    expect(reloadConfig).toHaveBeenCalledTimes(1)
+
+    // Interface switches again while the first protected restart is still in flight.
+    coordinator.schedule()
+    coordinator.schedule()
+    expect(reloadConfig).toHaveBeenCalledTimes(1)
+
+    resolveFirst()
+    await vi.advanceTimersByTimeAsync(1500)
+    expect(reloadConfig).toHaveBeenCalledTimes(2)
+    expect(deps.notifyStateChanged).toHaveBeenCalledTimes(2)
+  })
 })

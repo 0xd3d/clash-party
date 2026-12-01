@@ -1320,6 +1320,7 @@ const interfaceReloadCoordinator = new ResumeReloadCoordinator({
   reasonLabel: 'primary interface change',
   initialDelayMs: 1500,
   retryDelaysMs: [4000, 10_000],
+  rescheduleIfInFlight: true,
   hasCoreProcess: () =>
     hasCoreProcess() && coreOperationPhase === 'ready' && !isRestarting && !pendingRestart,
   isTunEnabled: async () => {
@@ -1333,7 +1334,11 @@ const interfaceReloadCoordinator = new ResumeReloadCoordinator({
     const appConfig = await getAppConfig()
     return appConfig.networkProtection === true
   },
-  reloadConfig: () => mihomoHotReloadConfig(),
+  // On macOS, mihomo's PUT /configs hot-reload keeps the existing TUN listener and sing-tun's
+  // DefaultInterfaceMonitor bound to the old physical interface (e.g. removed en9/en10), causing
+  // `sendmsg: network is unreachable`. A protected core restart cleanly re-binds to the new
+  // primary interface while preserving fail-closed PF/DNS protection throughout the swap.
+  reloadConfig: () => trackCoreRestart(() => restartCoreOnce(true)),
   inspectGuard: async () => {
     if (!['darwin', 'win32'].includes(process.platform)) return true
     const corePid = getCurrentCorePID()
@@ -1360,9 +1365,10 @@ export function handlePrimaryInterfaceChange(
   previousInterface: string,
   nextInterface: string
 ): void {
-  if (!hasCoreProcess() || coreOperationPhase !== 'ready' || isRestarting || pendingRestart) return
+  if (coreOperationPhase === 'shutting-down') return
+  if (!hasCoreProcess() && !isRestarting && !pendingRestart) return
   managerLogger.info(
-    `Scheduling core hot-reload after macOS primary interface switch (${previousInterface} -> ${nextInterface})`
+    `Scheduling protected core restart after macOS primary interface switch (${previousInterface} -> ${nextInterface})`
   )
   interfaceReloadCoordinator.schedule()
 }

@@ -5,6 +5,8 @@ export interface ResumeReloadDeps {
   reasonLabel?: string
   initialDelayMs?: number
   retryDelaysMs?: readonly number[]
+  /** When true, a schedule() arriving while an attempt is in-flight queues one trailing run. */
+  rescheduleIfInFlight?: boolean
   hasCoreProcess: () => boolean
   isTunEnabled: () => Promise<boolean>
   isNetworkProtectionEnabled: () => Promise<boolean>
@@ -22,20 +24,27 @@ export interface ResumeReloadDeps {
 export class ResumeReloadCoordinator {
   private timer: ReturnType<typeof setTimeout> | null = null
   private inFlight: Promise<void> | null = null
+  private pendingReschedule = false
   private generation = 0
   private readonly initialDelayMs: number
   private readonly retryDelaysMs: readonly number[]
   private readonly reasonLabel: string
+  private readonly rescheduleIfInFlight: boolean
 
   constructor(private readonly deps: ResumeReloadDeps) {
     this.initialDelayMs = deps.initialDelayMs ?? DEFAULT_RESUME_RELOAD_DELAY_MS
     this.retryDelaysMs = deps.retryDelaysMs ?? DEFAULT_RESUME_RETRY_DELAYS_MS
     this.reasonLabel = deps.reasonLabel ?? 'system resume'
+    this.rescheduleIfInFlight = deps.rescheduleIfInFlight ?? false
   }
 
   schedule(): void {
-    // Avoid overlapping reloads if another resume fires while one is already executing.
-    if (this.inFlight) return
+    // Avoid overlapping reloads if another event fires while one is already executing.
+    if (this.inFlight) {
+      if (this.rescheduleIfInFlight) this.pendingReschedule = true
+      return
+    }
+    this.pendingReschedule = false
     if (this.timer) clearTimeout(this.timer)
     const targetGeneration = ++this.generation
     this.timer = setTimeout(() => {
@@ -46,6 +55,7 @@ export class ResumeReloadCoordinator {
 
   cancel(): void {
     this.generation++
+    this.pendingReschedule = false
     if (!this.timer) return
     clearTimeout(this.timer)
     this.timer = null
@@ -129,6 +139,10 @@ export class ResumeReloadCoordinator {
       }
     })().finally(() => {
       if (this.inFlight === task) this.inFlight = null
+      if (this.pendingReschedule) {
+        this.pendingReschedule = false
+        if (targetGeneration === this.generation) this.schedule()
+      }
     })
     this.inFlight = task
     await task
@@ -160,6 +174,10 @@ export class ResumeReloadCoordinator {
       }
     })().finally(() => {
       if (this.inFlight === task) this.inFlight = null
+      if (this.pendingReschedule) {
+        this.pendingReschedule = false
+        if (targetGeneration === this.generation) this.schedule()
+      }
     })
     this.inFlight = task
     await task
