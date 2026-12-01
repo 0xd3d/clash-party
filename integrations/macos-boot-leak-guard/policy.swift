@@ -117,9 +117,10 @@ func isLoopbackOnlyDNS(_ output: String) -> Bool {
   return lines == ["127.0.0.1"]
 }
 
-func loopbackListeners(from text: String, ports: Set<UInt16>) -> Bool {
+func loopbackListenerPids(from text: String, ports: Set<UInt16>) -> [Int32] {
   var pid: Int32?, name: String?
-  var hits = Set<UInt16>()
+  var pids = [Int32]()
+  var seen = Set<Int32>()
   for line in text.split(whereSeparator: \.isNewline) {
     guard let key = line.first else { continue }
     let value = String(line.dropFirst())
@@ -132,14 +133,22 @@ func loopbackListeners(from text: String, ports: Set<UInt16>) -> Bool {
     default:
       break
     }
-    guard let name, pid != nil else { continue }
+    guard let name, let currentPid = pid, currentPid > 1 else { continue }
     guard let close = name.lastIndex(of: ":") else { continue }
     let portText = String(name[name.index(after: close)...])
     guard let port = UInt16(portText), ports.contains(port) else { continue }
     let host = String(name[..<close])
-    if host == "127.0.0.1" || host == "*" || host == "::1" || host == "[::1]" { hits.insert(port) }
+    if host == "127.0.0.1" || host == "*" || host == "::1" || host == "[::1]" {
+      if seen.insert(currentPid).inserted {
+        pids.append(currentPid)
+      }
+    }
   }
-  return !hits.isEmpty
+  return pids
+}
+
+func loopbackListeners(from text: String, ports: Set<UInt16>) -> Bool {
+  !loopbackListenerPids(from: text, ports: ports).isEmpty
 }
 
 func policySelfTest() throws {
@@ -179,6 +188,10 @@ func policySelfTest() throws {
   try require(
     loopbackListeners(from: "p978\nf229\nn127.0.0.1:7890\nf235\nn127.0.0.1:14016\n", ports: [7890]),
     "parse real lsof -Fpn with fd lines"
+  )
+  try require(
+    loopbackListenerPids(from: "p978\nf229\nn127.0.0.1:7890\nf235\nn127.0.0.1:1053\np1001\nn192.0.2.1:7890\n", ports: [7890, 1053]) == [978],
+    "extract deduplicated loopback listener pids"
   )
   try require(isLoopbackOnlyDNS("127.0.0.1\n"), "loopback only dns")
   try require(!isLoopbackOnlyDNS("There aren't any DNS Servers set on Wi-Fi.\n"), "reject empty dhcp dns")

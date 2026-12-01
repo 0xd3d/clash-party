@@ -549,7 +549,18 @@ private func mayInheritTrafficProof(_ state: State, boot: String, gid: UInt32) -
 private func verifiedTrafficReadback(_ state: State, uid: UInt32, boot: String, identity: InstalledIdentity) throws -> Bool {
   guard state.boot == boot, trafficLease(state), state.trafficGid == identity.gid, let expected = state.trafficRules,
         expected.count <= 256, expected.allSatisfy({ $0.count <= 4096 }),
-        expected.contains(where: { $0.contains("ClashPartyTrafficV1") && $0.hasPrefix("block drop quick") }) else { return false }
+        !expected.contains(where: { $0.contains(" group ") || $0.contains(" user ") }) else { return false }
+  let hasExpectedPolicy: Bool
+  if state.tunAllowed == true {
+    guard let tunDevice = state.tunDevice, validTunName(tunDevice) else { return false }
+    hasExpectedPolicy =
+      expected.contains(where: { $0.contains("ClashPartyAutoDNS") && $0.hasPrefix("block return out quick") }) &&
+      expected.contains(where: { $0.contains("ClashPartyTrafficV1") && $0.hasPrefix("pass quick on \(tunDevice) ") })
+  } else {
+    hasExpectedPolicy =
+      expected.contains(where: { $0.contains("ClashPartyTrafficV1") && $0.hasPrefix("block drop quick") })
+  }
+  guard hasExpectedPolicy else { return false }
   guard try confirmRuleReadback(uid: uid, expected: expected), try recoverToken(state, from: currentReferences()) != nil else { return false }
   return true
 }
@@ -705,10 +716,24 @@ private func validTunName(_ name: String) -> Bool {
 }
 private func trafficRuleSource(gid: UInt32, device: String?) throws -> String {
   try require(gid > 100_000 && gid < 2_000_000_000, "Invalid traffic group")
-  if let device { try require(validTunName(device), "Traffic protection accepts only a numeric utun device") }
+  // Never emit PF `group`/`user` matchers on macOS: XNU `pf_socket_lookup()`
+  // acquires `inpcbinfo.ipi_lock` while outbound sends already hold both
+  // `socket_lock` and `pf_lock`, inverting lock order against `dlil_input_*`
+  // (`ipi_lock` -> `socket_lock`) and causing an unrecoverable kernel deadlock.
   var rules = fixedRules
   rules += "pass quick on lo0 all no state\n"
-  if let device { rules += "pass quick on \(device) all no state\n" }
+  if let device {
+    try require(validTunName(device), "Traffic protection accepts only a numeric utun device")
+    // Live verified TUN phase: keep non-loopback plaintext port-53 hard-blocked
+    // via PF and let strict-route on the authenticated utun carry OS traffic
+    // without invoking `pf_socket_lookup()`. Unexpected core exit immediately
+    // re-arms the pure L3/L4 deny rules via boot-guard kqueue NOTE_EXIT and
+    // manager `traffic-arm`.
+    rules += "pass quick on \(device) all no state label \"ClashPartyTrafficV1\"\n"
+    return rules
+  }
+  // Pre-spawn / restart / crash-armed fail-closed phase: pure L3/L4 deny-all
+  // outside loopback, LAN, and essential link/DHCP/ICMP traffic.
   rules += "pass out quick from any to { \(privateNetworks.joined(separator: ", ")) } no state\n"
   rules += "pass in quick from { \(privateNetworks.joined(separator: ", ")) } to any no state\n"
   // Include the matching inbound DHCP replies, without opening generic broadcast traffic.
@@ -717,10 +742,9 @@ private func trafficRuleSource(gid: UInt32, device: String?) throws -> String {
   rules += "pass out quick inet6 proto udp from any port 546 to any port 547 no state\n"
   rules += "pass in quick inet6 proto udp from any port 547 to any port 546 no state\n"
   rules += "pass quick inet6 proto ipv6-icmp from any to { fe80::/10, ff02::/16 } no state\n"
-  // Return path/MTU diagnostics are required by the protected core's TCP transports.
+  // Return path/MTU diagnostics are required for transport recovery.
   rules += "pass in quick inet proto icmp icmp-type unreach no state\n"
   rules += "pass in quick inet6 proto ipv6-icmp icmp6-type { toobig, unreach, paramprob } no state\n"
-  rules += "pass quick proto { tcp udp } from any to any group \(gid) no state\n"
   rules += "block drop quick all label \"ClashPartyTrafficV1\"\n"
   return rules
 }
@@ -1208,10 +1232,11 @@ private func selfTest() throws {
   try require(rows.count == 1 && rows[0].pid == 1234 && rows[0].token == "99999", "PF reference fixture")
   try require(noExistingDNSStates("all udp 127.0.0.1:53 <- 127.0.0.1:5000 MULTIPLE:SINGLE\n"), "Loopback state fixture")
   try require(!noExistingDNSStates("all udp 192.0.2.53:53 <- 192.0.2.1:5000 MULTIPLE:SINGLE\n"), "External state rejection")
-  let generated = try trafficRuleSource(gid: 123456, device: "utun4")
-  try require(generated.hasPrefix(fixedRules) && generated.contains("group 123456 no state") && generated.contains("pass quick on utun4 all no state") && generated.contains("block drop quick all"), "Traffic allowlist precedes fixed deny")
-  try require(!generated.contains("user 0") && !generated.contains("en0") && !generated.contains("en10"), "No root-wide or physical-interface bypass")
-  try require(try !trafficRuleSource(gid: 123456, device: nil).contains("on utun"), "Pre-spawn arm does not open an unauthenticated TUN")
+  let liveRules = try trafficRuleSource(gid: 123456, device: "utun4")
+  try require(liveRules.hasPrefix(fixedRules) && liveRules.contains("pass quick on lo0 all no state") && liveRules.contains("pass quick on utun4 all no state label \"ClashPartyTrafficV1\""), "Live TUN traffic rules keep DNS deny and authenticated utun marker")
+  try require(!liveRules.contains(" group ") && !liveRules.contains(" user ") && !liveRules.contains("en0") && !liveRules.contains("en10"), "Live TUN traffic rules never emit PF group/user socket lookups or physical interface bypasses")
+  let armedRules = try trafficRuleSource(gid: 123456, device: nil)
+  try require(armedRules.hasPrefix(fixedRules) && armedRules.contains("block drop quick all label \"ClashPartyTrafficV1\"") && !armedRules.contains("on utun") && !armedRules.contains(" group ") && !armedRules.contains(" user "), "Pre-spawn arm enforces pure L3/L4 deny-all without opening an unauthenticated TUN or invoking pf_socket_lookup")
   for name in ["en0", "utun", "utun1\npass all", "utun-1", "utun0;id"] {
     do { _ = try trafficRuleSource(gid: 123456, device: name); throw GuardError("Unsafe TUN accepted") } catch let error as GuardError { try require(error.description != "Unsafe TUN accepted", "Unsafe TUN rejection") }
   }

@@ -166,11 +166,56 @@ private func applyLoopbackDNS() {
   }
 }
 
-private func coreIsListening(_ policy: BootLeakPolicy) -> Bool {
+private func coreListenerPids(_ policy: BootLeakPolicy) -> [Int32] {
   let ports: Set<UInt16> = [UInt16(policy.mixedPort), UInt16(policy.dnsListenPort)]
   guard let tcp = try? run(lsof, ["-nP", "-Fpn", "-a", "-iTCP", "-sTCP:LISTEN"]),
-        let udp = try? run(lsof, ["-nP", "-Fpn", "-a", "-iUDP"]) else { return false }
-  return loopbackListeners(from: tcp.output, ports: ports) || loopbackListeners(from: udp.output, ports: ports)
+        let udp = try? run(lsof, ["-nP", "-Fpn", "-a", "-iUDP"]) else { return [] }
+  var seen = Set<Int32>()
+  var pids = [Int32]()
+  for pid in loopbackListenerPids(from: tcp.output, ports: ports) + loopbackListenerPids(from: udp.output, ports: ports) {
+    if seen.insert(pid).inserted {
+      pids.append(pid)
+    }
+  }
+  return pids
+}
+
+private func waitForCoreExitOrTimeout(_ pids: [Int32], timeoutMs: Int) {
+  let clampedMs = max(50, timeoutMs)
+  if pids.isEmpty {
+    usleep(useconds_t(clampedMs * 1000))
+    return
+  }
+  let kq = kqueue()
+  guard kq >= 0 else {
+    usleep(useconds_t(clampedMs * 1000))
+    return
+  }
+  defer { close(kq) }
+  var registered = 0
+  for pid in pids {
+    var change = kevent(
+      ident: UInt(pid),
+      filter: Int16(EVFILT_PROC),
+      flags: UInt16(EV_ADD | EV_ENABLE | EV_ONESHOT),
+      fflags: UInt32(NOTE_EXIT),
+      data: 0,
+      udata: nil
+    )
+    if kevent(kq, &change, 1, nil, 0, nil) == 0 {
+      registered += 1
+    } else if errno == ESRCH {
+      // Core already exited before registration completed; wake immediately to re-arm.
+      return
+    }
+  }
+  if registered == 0 {
+    usleep(useconds_t(clampedMs * 1000))
+    return
+  }
+  var event = kevent()
+  var timeout = timespec(tv_sec: clampedMs / 1000, tv_nsec: (clampedMs % 1000) * 1_000_000)
+  _ = kevent(kq, nil, 0, &event, 1, &timeout)
 }
 
 private func arm(_ policy: BootLeakPolicy) throws {
@@ -212,9 +257,15 @@ private func disarmEgressDeny() throws {
   saveState(state)
 }
 
-private func tick() {
+private struct TickResult {
+  var watchedPids: [Int32]
+  var armed: Bool
+}
+
+private func tick() -> TickResult {
   let policy = discoverPolicies()
-  let listening = coreIsListening(policy)
+  let pids = coreListenerPids(policy)
+  let listening = !pids.isEmpty
   let armNow = shouldArmBootLeak(disabled: policy.disabled, coreListening: listening)
   let currentBoot = bootIdentifier()
   let state = loadState()
@@ -227,20 +278,26 @@ private func tick() {
       } else {
         applyLoopbackDNS()
       }
+      return TickResult(watchedPids: [], armed: true)
     } else if state.armed || state.token != nil {
       try disarmEgressDeny()
     }
   } catch {
     fputs("Boot leak guard tick failed: \(error)\n", stderr)
   }
+  return TickResult(watchedPids: policy.disabled ? [] : pids, armed: false)
 }
 
 private func serve() {
   _ = umask(0o077)
-  tick()
   while true {
-    sleep(2)
-    tick()
+    let result = tick()
+    // When the core is running, block in kqueue EVFILT_PROC NOTE_EXIT so an
+    // unexpected core crash wakes and re-arms the pure L3/L4 PF deny rules in
+    // milliseconds instead of waiting for a 2s poll interval. When already
+    // armed, poll every 500ms for prompt recovery once the core comes back.
+    let timeoutMs = result.armed ? 500 : 2_000
+    waitForCoreExitOrTimeout(result.watchedPids, timeoutMs: timeoutMs)
   }
 }
 

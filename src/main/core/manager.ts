@@ -788,6 +788,13 @@ function setupCoreListeners(
 
     if (coreOperationPhase === 'ready') {
       managerLogger.info('Try Restart Core after unexpected exit')
+      if (process.platform === 'darwin' && config.networkProtection) {
+        try {
+          await armNetworkGuard(config.runtimeConfig, config.corePath, { closeOldPublic: false })
+        } catch (armError) {
+          managerLogger.warn('Immediate macOS traffic-arm after unexpected exit failed', armError)
+        }
+      }
       try {
         await restartCoreAfterUnexpectedExit()
         resolveStartup([])
