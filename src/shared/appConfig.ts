@@ -68,6 +68,18 @@ type DefaultMihomoTunConfig = {
   mtu: number
 }
 
+/**
+ * RFC1918 private IPv4 LAN ranges excluded from TUN routing so inbound LAN replies
+ * (e.g. local QR sync, AirDrop, hotspot peers) are not blackholed by strict-route.
+ * Both macOS PF (`party.mihomo.dns-guard`) and Windows WFP block physical port 53
+ * ahead of LAN exceptions, so excluding these private CIDRs cannot leak DNS or public traffic.
+ */
+export const DEFAULT_LAN_ROUTE_EXCLUDE_ADDRESSES = [
+  '10.0.0.0/8',
+  '172.16.0.0/12',
+  '192.168.0.0/16'
+] as const
+
 export const DEFAULT_MIHOMO_TUN_CONFIG: DefaultMihomoTunConfig = {
   enable: false,
   stack: 'mixed',
@@ -76,7 +88,7 @@ export const DEFAULT_MIHOMO_TUN_CONFIG: DefaultMihomoTunConfig = {
   'auto-detect-interface': true,
   'dns-hijack': ['any:53', 'tcp://any:53'],
   'strict-route': true,
-  'route-exclude-address': [],
+  'route-exclude-address': [...DEFAULT_LAN_ROUTE_EXCLUDE_ADDRESSES],
   mtu: 1500
 }
 

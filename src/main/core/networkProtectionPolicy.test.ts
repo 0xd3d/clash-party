@@ -240,4 +240,24 @@ describe('protected runtime policy', () => {
     applyNetworkProtectionPolicy(value, enabled)
     expect(value).toEqual(once)
   })
+
+  it('includes RFC1918 LAN route-exclude-address entries idempotently without audit warnings', () => {
+    const value = profile()
+    value.tun = {
+      enable: true,
+      device: 'utun1500',
+      'route-exclude-address': ['100.64.0.0/10', '192.168.0.0/16']
+    }
+    applyNetworkProtectionPolicy(value, enabled)
+    expect(value.tun?.['route-exclude-address']).toEqual([
+      '100.64.0.0/10',
+      '192.168.0.0/16',
+      '10.0.0.0/8',
+      '172.16.0.0/12'
+    ])
+
+    const findings = auditPrivacyConfig(value, 'darwin', { autoSetDNS: true })
+    const routeWarnings = findings.filter((f) => f.level === 'warning' && f.id.startsWith('route'))
+    expect(routeWarnings).toEqual([])
+  })
 })

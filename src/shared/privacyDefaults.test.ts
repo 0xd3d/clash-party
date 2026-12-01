@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import { parse } from 'yaml'
 import { deepMerge } from '../main/utils/merge'
-import { DEFAULT_MIHOMO_TUN_CONFIG } from './appConfig'
+import { DEFAULT_LAN_ROUTE_EXCLUDE_ADDRESSES, DEFAULT_MIHOMO_TUN_CONFIG } from './appConfig'
 import { defaultSimpleDraft } from './simple-config'
 
 describe('privacy defaults and saved settings', () => {
@@ -19,6 +19,9 @@ describe('privacy defaults and saved settings', () => {
     expect(merged.tun).toMatchObject(saved)
     expect(DEFAULT_MIHOMO_TUN_CONFIG['strict-route']).toBe(true)
     expect(DEFAULT_MIHOMO_TUN_CONFIG['dns-hijack']).toEqual(['any:53', 'tcp://any:53'])
+    expect(DEFAULT_MIHOMO_TUN_CONFIG['route-exclude-address']).toEqual([
+      ...DEFAULT_LAN_ROUTE_EXCLUDE_ADDRESSES
+    ])
   })
 
   it('new simple profiles use core protection defaults without enabling the tunnel', () => {

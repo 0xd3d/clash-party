@@ -1,4 +1,5 @@
 import { isIP } from 'node:net'
+import { DEFAULT_LAN_ROUTE_EXCLUDE_ADDRESSES } from '../../shared/appConfig'
 import {
   LOCAL_NETWORKS,
   parseAuditRule,
@@ -326,12 +327,19 @@ export function applyNetworkProtectionPolicy(profile: IMihomoConfig, settings: S
     ...(profile.rules ?? []).filter((r) => !guardedPrefix.includes(r))
   ] as []
   profile.dns = dns
+  const existingExcludes = Array.isArray(profile.tun?.['route-exclude-address'])
+    ? profile.tun['route-exclude-address']
+    : []
+  const mergedExcludes = Array.from(
+    new Set([...existingExcludes, ...DEFAULT_LAN_ROUTE_EXCLUDE_ADDRESSES])
+  )
   profile.tun = {
     ...profile.tun,
     'auto-route': true,
     'auto-detect-interface': true,
     'strict-route': true,
-    'dns-hijack': ['any:53', 'tcp://any:53']
+    'dns-hijack': ['any:53', 'tcp://any:53'],
+    'route-exclude-address': mergedExcludes
   }
   delete (profile as unknown as Record<string, unknown>)['interface-name']
 }
