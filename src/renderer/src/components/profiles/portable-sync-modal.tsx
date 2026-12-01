@@ -53,9 +53,9 @@ const PortableSyncModal: React.FC<Props> = ({ initialDropFilePath, onClose, onIm
         setLanStatusText('同步二维码已过期并自动关闭，如需同步请重新生成。')
       }
     }
-    window.electron.ipcRenderer.on('portableLanSyncUpdated', handler)
+    const unsubscribe = window.electron.ipcRenderer.on('portableLanSyncUpdated', handler)
     return () => {
-      window.electron.ipcRenderer.removeListener('portableLanSyncUpdated', handler)
+      unsubscribe()
       void stopPortableLanSync()
     }
   }, [])

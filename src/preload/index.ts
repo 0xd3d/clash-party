@@ -3,11 +3,22 @@ import { contextBridge, ipcRenderer, webUtils } from 'electron'
 // 允许的 invoke channels 白名单
 const validInvokeChannels = [
   'inspectPrivacyProtection',
+  'inspectTrafficReadiness',
   'previewProtectionSetup',
   'applyProtectionSetup',
   'configureNetworkProtection',
   'syncBootLeakPolicy',
+  'inspectWindowsBootLeakGuard',
+  'installWindowsBootLeakGuard',
+  'disableWindowsBootLeakGuard',
+  'uninstallWindowsBootLeakGuard',
   'exportWebRTCGuard',
+  'exportIosRoutingSnapshot',
+  'exportPortableBundleFile',
+  'importPortableBundleFile',
+  'startPortableLanSync',
+  'stopPortableLanSync',
+  'getPortableLanSyncStatus',
   // Mihomo API
   'mihomoVersion',
   'mihomoCloseConnection',
@@ -216,7 +227,8 @@ const validListenChannels = [
   'updateDownloadProgress',
   'pluginConfigUpdated',
   'openPluginFile',
-  'dnsOverrideAutoDisabled'
+  'dnsOverrideAutoDisabled',
+  'portableLanSyncUpdated'
 ] as const
 
 // 允许的 send channels 白名单
