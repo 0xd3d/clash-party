@@ -1,11 +1,18 @@
 import { describe, expect, it, vi } from 'vitest'
-import { parseWindowsBootLeakGuardStatus } from './windowsBootLeakGuard'
+import {
+  parseWindowsBootLeakGuardStatus,
+  shouldAutoInstallWindowsBootLeakGuard
+} from './windowsBootLeakGuard'
 
 vi.mock('electron', () => ({
   app: {
     isPackaged: false,
     getAppPath: () => '/mock-app'
   }
+}))
+
+vi.mock('./admin', () => ({
+  checkAdminPrivileges: vi.fn().mockResolvedValue(true)
 }))
 
 describe('Windows boot-leak guard parser', () => {
@@ -56,5 +63,79 @@ describe('Windows boot-leak guard parser', () => {
         })
       )
     ).toThrow('Malformed')
+  })
+
+  it('auto-installs only on elevated Windows with network protection + TUN enabled and guard not armed', () => {
+    const unarmed = {
+      protocolVersion: 1,
+      serviceInstalled: false,
+      serviceRunning: false,
+      bootFiltersInstalled: false,
+      bootFilterCount: 0,
+      disabled: false
+    }
+    const armed = {
+      protocolVersion: 1,
+      serviceInstalled: true,
+      serviceRunning: true,
+      bootFiltersInstalled: true,
+      bootFilterCount: 44,
+      disabled: false
+    }
+
+    expect(
+      shouldAutoInstallWindowsBootLeakGuard({
+        platform: 'win32',
+        isAdmin: true,
+        networkProtection: true,
+        tunEnabled: true,
+        windowsBootLeakGuard: true,
+        status: unarmed
+      })
+    ).toBe(true)
+
+    expect(
+      shouldAutoInstallWindowsBootLeakGuard({
+        platform: 'win32',
+        isAdmin: true,
+        networkProtection: true,
+        tunEnabled: true,
+        windowsBootLeakGuard: true,
+        status: armed
+      })
+    ).toBe(false)
+
+    expect(
+      shouldAutoInstallWindowsBootLeakGuard({
+        platform: 'win32',
+        isAdmin: false,
+        networkProtection: true,
+        tunEnabled: true,
+        windowsBootLeakGuard: true,
+        status: unarmed
+      })
+    ).toBe(false)
+
+    expect(
+      shouldAutoInstallWindowsBootLeakGuard({
+        platform: 'win32',
+        isAdmin: true,
+        networkProtection: true,
+        tunEnabled: true,
+        windowsBootLeakGuard: false,
+        status: unarmed
+      })
+    ).toBe(false)
+
+    expect(
+      shouldAutoInstallWindowsBootLeakGuard({
+        platform: 'darwin',
+        isAdmin: true,
+        networkProtection: true,
+        tunEnabled: true,
+        windowsBootLeakGuard: true,
+        status: unarmed
+      })
+    ).toBe(false)
   })
 })

@@ -8,6 +8,11 @@ import {
   grantTunPermissions,
   configureNetworkProtection,
   syncBootLeakPolicy,
+  inspectWindowsBootLeakGuard,
+  installWindowsBootLeakGuard,
+  disableWindowsBootLeakGuard,
+  uninstallWindowsBootLeakGuard,
+  type WindowsBootLeakGuardStatus,
   restartCore,
   setupFirewall,
   mihomoHotReloadConfig
@@ -32,9 +37,27 @@ const Tun: React.FC = () => {
     networkProtectionPublicUDP = true,
     autoSetDNS = true,
     macBootLeakGuard = true,
+    windowsBootLeakGuard = true,
     systemDNSAddress = '127.0.0.1',
     systemDNSRestoreMode = 'original'
   } = appConfig || {}
+  const [winBootStatus, setWinBootStatus] = useState<WindowsBootLeakGuardStatus | null>(null)
+  const [winBootNeedsAdmin, setWinBootNeedsAdmin] = useState(false)
+  const [winBootBusy, setWinBootBusy] = useState(false)
+  const refreshWinBootStatus = async (): Promise<void> => {
+    if (platform !== 'win32') return
+    try {
+      const next = await inspectWindowsBootLeakGuard()
+      setWinBootStatus(next)
+      setWinBootNeedsAdmin(false)
+    } catch {
+      setWinBootStatus(null)
+      setWinBootNeedsAdmin(true)
+    }
+  }
+  useEffect(() => {
+    void refreshWinBootStatus()
+  }, [networkProtection, windowsBootLeakGuard])
   const [protectionTargetInput, setProtectionTargetInput] = useState(networkProtectionProxyGroup)
   const [protectionUDP, setProtectionUDP] = useState(networkProtectionPublicUDP)
   const [protectionBusy, setProtectionBusy] = useState(false)
@@ -231,6 +254,73 @@ const Tun: React.FC = () => {
               />
             </SettingItem>
             <p className="text-xs text-default-500">{t('tun.bootLeakGuard.hint')}</p>
+          </SettingCard>
+        )}
+        {platform === 'win32' && (
+          <SettingCard>
+            <SettingItem title={t('tun.windowsBootLeakGuard.title')} divider>
+              <div className="flex items-center gap-2">
+                {winBootStatus?.serviceInstalled && (
+                  <Button
+                    size="sm"
+                    variant="flat"
+                    color="warning"
+                    isDisabled={winBootBusy}
+                    onPress={async () => {
+                      setWinBootBusy(true)
+                      try {
+                        await patchAppConfig({ windowsBootLeakGuard: false })
+                        const next = await uninstallWindowsBootLeakGuard()
+                        setWinBootStatus(next)
+                        setWinBootNeedsAdmin(false)
+                      } catch (e) {
+                        showErrorSync(e)
+                      } finally {
+                        setWinBootBusy(false)
+                      }
+                    }}
+                  >
+                    {t('tun.windowsBootLeakGuard.uninstall')}
+                  </Button>
+                )}
+                <Switch
+                  size="sm"
+                  isDisabled={winBootBusy}
+                  isSelected={
+                    winBootStatus
+                      ? winBootStatus.serviceInstalled && !winBootStatus.disabled
+                      : windowsBootLeakGuard !== false
+                  }
+                  onValueChange={async (enabled) => {
+                    setWinBootBusy(true)
+                    try {
+                      await patchAppConfig({ windowsBootLeakGuard: enabled })
+                      const next = enabled
+                        ? await installWindowsBootLeakGuard()
+                        : await disableWindowsBootLeakGuard()
+                      setWinBootStatus(next)
+                      setWinBootNeedsAdmin(false)
+                    } catch (e) {
+                      showErrorSync(e)
+                    } finally {
+                      setWinBootBusy(false)
+                    }
+                  }}
+                />
+              </div>
+            </SettingItem>
+            <p className="text-xs text-default-500">
+              {winBootNeedsAdmin
+                ? t('tun.windowsBootLeakGuard.statusNeedsAdmin')
+                : winBootStatus?.serviceInstalled && !winBootStatus.disabled
+                  ? t('tun.windowsBootLeakGuard.statusActive', {
+                      count: winBootStatus.bootFilterCount
+                    })
+                  : winBootStatus?.serviceInstalled
+                    ? t('tun.windowsBootLeakGuard.statusDisabled')
+                    : t('tun.windowsBootLeakGuard.statusNotInstalled')}
+            </p>
+            <p className="text-xs text-default-500">{t('tun.windowsBootLeakGuard.hint')}</p>
           </SettingCard>
         )}
         {(platform === 'darwin' || platform === 'win32') && (

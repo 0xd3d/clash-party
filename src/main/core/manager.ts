@@ -76,6 +76,7 @@ import { activateWindowsCoreProxy } from './startupProxy'
 import { shutdownProtectedCore } from './protectedShutdown'
 import { releaseMacDNSGuard } from './macDNSGuard'
 import { syncBootLeakPolicy } from './macBootLeakGuard'
+import { syncWindowsBootLeakGuardAfterCoreStart } from './windowsBootLeakGuard'
 import {
   armNetworkGuard,
   bindNetworkGuard,
@@ -1002,6 +1003,13 @@ async function startCoreInternal(
           await syncBootLeakPolicy()
         } catch (error) {
           managerLogger.warn('Boot leak policy sync failed', error)
+        }
+      } else if (process.platform === 'win32') {
+        try {
+          const appConfig = await getAppConfig()
+          await syncWindowsBootLeakGuardAfterCoreStart(appConfig, config.runtimeConfig)
+        } catch (error) {
+          managerLogger.warn('Windows boot-leak guard sync failed', error)
         }
       }
     }

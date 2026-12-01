@@ -89,6 +89,7 @@ export const defaultConfig: IAppConfig = {
   networkProtectionProxyGroup: '',
   networkProtectionPublicUDP: true,
   macBootLeakGuard: true,
+  windowsBootLeakGuard: true,
   systemDNSAddress: '127.0.0.1',
   systemDNSRestoreMode: 'original',
   useHotReloadProfile: false,
