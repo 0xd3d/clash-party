@@ -184,7 +184,8 @@ import {
   exportIosRoutingSnapshot,
   exportWebRTCGuard,
   inspectPrivacyProtection,
-  inspectTrafficReadiness
+  inspectTrafficReadiness,
+  runLiveLeakCheck
 } from '../privacy'
 import { getImageDataURL } from './image'
 import { get as httpGet } from './chromeRequest'
@@ -285,6 +286,7 @@ async function setTitleBarOverlay(overlay: Electron.TitleBarOverlayOptions): Pro
 const asyncHandlers: Record<string, AsyncFn> = {
   inspectPrivacyProtection,
   inspectTrafficReadiness,
+  runLiveLeakCheck,
   previewProtectionSetup,
   applyProtectionSetup,
   configureNetworkProtection,

@@ -18,6 +18,7 @@ import {
   nativeGuardReason,
   type PrivacyProtectionReport
 } from '../../shared/privacyAudit'
+export { runLiveLeakCheck } from './liveLeakCheck'
 
 /** Covers this application's own pages, not external browser processes. */
 export function protectWebContentsPrivacy(

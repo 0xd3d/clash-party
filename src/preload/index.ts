@@ -4,6 +4,7 @@ import { contextBridge, ipcRenderer, webUtils } from 'electron'
 const validInvokeChannels = [
   'inspectPrivacyProtection',
   'inspectTrafficReadiness',
+  'runLiveLeakCheck',
   'previewProtectionSetup',
   'applyProtectionSetup',
   'configureNetworkProtection',

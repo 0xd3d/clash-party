@@ -2,6 +2,7 @@ import { TitleBarOverlayOptions } from 'electron'
 import type { ProtectionSetupPreview, ProtectionSetupResult } from '../../../shared/protectionSetup'
 import type { PrivacyProtectionReport } from '../../../shared/privacyAudit'
 import type { TrafficReadinessState } from '../../../shared/trafficReadiness'
+import type { LiveLeakEvaluation } from '../../../shared/liveLeakCheck'
 import type { PortableBundlePlatform } from '../../../shared/portableBundle'
 import type {
   TrafficUsageAggregate,
@@ -82,6 +83,7 @@ interface IpcApi {
   uninstallWindowsBootLeakGuard: () => Promise<WindowsBootLeakGuardStatus>
   inspectPrivacyProtection: () => Promise<PrivacyProtectionReport>
   inspectTrafficReadiness: () => Promise<{ state: TrafficReadinessState }>
+  runLiveLeakCheck: () => Promise<LiveLeakEvaluation>
   exportWebRTCGuard: () => Promise<string | null>
   exportIosRoutingSnapshot: () => Promise<string | null>
   exportPortableBundleFile: (options?: {
@@ -363,6 +365,7 @@ const ipc = new Proxy({} as IpcApi, {
 export const {
   inspectPrivacyProtection,
   inspectTrafficReadiness,
+  runLiveLeakCheck,
   configureNetworkProtection,
   syncBootLeakPolicy,
   inspectWindowsBootLeakGuard,
