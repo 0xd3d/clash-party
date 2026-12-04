@@ -131,6 +131,19 @@ export async function initNetworkInterfaceWatcher(): Promise<void> {
   }
 }
 
+export function suspendNetworkInterfaceWatcher(): void {
+  activeTracker?.suspend()
+}
+
+export function resumeNetworkInterfaceWatcher(): void {
+  activeTracker?.resume()
+}
+
+export async function recheckPrimaryInterfaceAfterResume(): Promise<boolean> {
+  if (process.platform !== 'darwin' || !activeTracker) return false
+  return (await activeTracker.consumeInterfaceChange()) !== null
+}
+
 export function cleanupNetworkInterfaceWatcher(): void {
   watcherRunning = false
   cancelPrimaryInterfaceReload()

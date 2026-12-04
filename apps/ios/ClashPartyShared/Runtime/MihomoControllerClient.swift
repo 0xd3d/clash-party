@@ -168,6 +168,13 @@ final class MihomoControllerClient {
     try fetchConnectionsSnapshot().connections
   }
 
+  func closeAllConnections() throws {
+    try requestNoContent(
+      path: "/connections",
+      method: "DELETE"
+    )
+  }
+
   func fetchRouteDecisions() throws -> [RouteDecisionSnapshot] {
     struct Payload: Decodable {
       var decisions: [RouteDecisionSnapshot]
@@ -293,7 +300,7 @@ final class MihomoControllerClient {
     path: String,
     queryItems: [URLQueryItem] = [],
     method: String,
-    body: [String: Any]
+    body: [String: Any]? = nil
   ) throws {
     _ = try requestData(
       path: path,

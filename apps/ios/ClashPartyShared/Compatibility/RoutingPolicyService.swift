@@ -232,7 +232,7 @@ public enum RoutingPolicyService {
       general += originalAI
       // Domain classification precedes IP geolocation and domestic CDN shortcuts.
       general += ["RULE-SET,ios-non-cn,\(groupName)"]
-      let foreign = ["chatgpt.com", "openai.com", "oaiusercontent.com", "oaistatic.com", "claude.ai", "claude.com", "claude.app", "claudeusercontent.com", "anthropic.com", "google.com", "googleapis.com", "gstatic.com", "youtube.com", "youtu.be", "googlevideo.com", "ytimg.com", "github.com", "githubusercontent.com", "githubassets.com", "wikipedia.org", "wikimedia.org", "telegram.org", "t.me", "discord.com", "discordapp.com", "x.com", "twitter.com", "facebook.com", "instagram.com", "reddit.com"]
+      let foreign = ["chatgpt.com", "openai.com", "oaiusercontent.com", "oaistatic.com", "claude.ai", "claude.com", "claude.app", "claudeusercontent.com", "anthropic.com", "grok.com", "x.ai", "grokusercontent.com", "google.com", "googleapis.com", "gstatic.com", "youtube.com", "youtu.be", "googlevideo.com", "ytimg.com", "github.com", "githubusercontent.com", "githubassets.com", "wikipedia.org", "wikimedia.org", "telegram.org", "t.me", "discord.com", "discordapp.com", "x.com", "twitter.com", "facebook.com", "instagram.com", "reddit.com"]
       general += foreign.map { "DOMAIN-SUFFIX,\($0),\(groupName)" }
       general += ["RULE-SET,ios-private,DIRECT", "RULE-SET,ios-gfw,\(groupName)", "RULE-SET,ios-telegramcidr,\(groupName),no-resolve"]
       general += ["qq.com", "weixin.com", "wechat.com", "qpic.cn", "qlogo.cn", "gtimg.com", "baidu.com", "bilibili.com", "biliapi.net", "taobao.com", "tmall.com", "alipay.com", "jd.com", "163.com", "126.com", "mi.com", "aliyun.com", "cn"]
@@ -275,7 +275,15 @@ public enum RoutingPolicyService {
       + ipv4.map { "IP-CIDR,\($0)/32,\(target),no-resolve" }
       + ipv6.map { "IP-CIDR6,\($0)/128,\(target),no-resolve" }
       + ["DST-PORT,53/853,\(target)"]
-    let publicTraffic = ["DST-PORT,3478-3481/5349/19302-19309,\(target)", "NETWORK,udp,\(target)", "NETWORK,udp,REJECT"]
+    // Reject QUIC (UDP:443) ahead of blanket public UDP forwarding so browsers and apps
+    // (e.g. Grok, Cloudflare Turnstile, Google) immediately fall back to TCP HTTPS instead
+    // of stalling on QUIC-over-Hysteria2 or leaving long-lived UDP NAT sessions behind.
+    let publicTraffic = [
+      "DST-PORT,3478-3481/5349/19302-19309,\(target)",
+      "AND,((NETWORK,UDP),(DST-PORT,443)),REJECT",
+      "NETWORK,udp,\(target)",
+      "NETWORK,udp,REJECT"
+    ]
     let original = ruleStrings(in: yaml)
     let prefix = dns + local + publicTraffic
     return replacingSection("rules", in: yaml, with: "rules:\n" + (prefix + original.filter { !prefix.contains($0) }).map { "  - " + yamlString($0) }.joined(separator: "\n"))

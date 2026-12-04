@@ -3,6 +3,7 @@ package outbound
 import (
 	"bufio"
 	"bytes"
+	"errors"
 	"strings"
 	"testing"
 
@@ -151,5 +152,20 @@ func TestNewHysteria2Config(t *testing.T) {
 	}
 	if hy2.upBps != 12500000 || hy2.downBps != 25000000 {
 		t.Fatalf("upBps=%d downBps=%d", hy2.upBps, hy2.downBps)
+	}
+}
+
+func TestIsHy2RemoteIPv6UnreachableError(t *testing.T) {
+	if !isHy2RemoteIPv6UnreachableError(errors.New("hysteria2: remote tcp dial error: dial tcp6 [2606:4700::6812:1192]:443: connect: network is unreachable")) {
+		t.Fatalf("expected remote tcp6 network unreachable error to match")
+	}
+	if !isHy2RemoteIPv6UnreachableError(errors.New("hysteria2: remote tcp dial error: dial tcp6 [2606:4700::1]:443: connect: no route to host")) {
+		t.Fatalf("expected remote tcp6 no route to host error to match")
+	}
+	if isHy2RemoteIPv6UnreachableError(errors.New("hysteria2: remote tcp dial error: dial tcp4 104.18.29.234:443: i/o timeout")) {
+		t.Fatalf("expected tcp4 timeout not to match")
+	}
+	if isHy2RemoteIPv6UnreachableError(nil) {
+		t.Fatalf("expected nil not to match")
 	}
 }

@@ -1264,6 +1264,41 @@ final class ConsoleViewModel: ObservableObject {
     }
   }
 
+  /// Closes active/lingering controller connections (e.g. stalled TCP or idle UDP sessions)
+  /// before stopping the VPN tunnel so users are never trapped when they explicitly confirm disconnect.
+  func closeConnectionsAndStopTunnel() {
+    guard tunnelInteractionLock != .stopping else { return }
+    setTunnelInteractionLock(.stopping)
+    isBusy = true
+    SharedStore.appendLog(
+      level: "info",
+      message: "User requested closing active connections before stopping the VPN tunnel."
+    )
+    activityMessage = L10n.string("tunnel.activity.stopping", "Stopping Packet Tunnel and releasing runtime resources.")
+
+    Task {
+      do {
+        try await runtimeIO.closeAllConnections()
+      } catch {
+        SharedStore.appendLog(
+          level: "warning",
+          message: "Failed to close active connections before stopping VPN: \(error.localizedDescription)"
+        )
+      }
+      do {
+        try await TunnelManager.shared.stopTunnel()
+        await syncSystemTunnelStatus()
+      } catch {
+        lastError = error.localizedDescription
+        activityMessage = nil
+        setTunnelInteractionLock(nil)
+      }
+      refresh()
+      isBusy = false
+      activityMessage = nil
+    }
+  }
+
   private func publishAppActivity(force: Bool = false) {
     let now = Date()
     guard force || lastAppActivityLeaseAt.map({ now.timeIntervalSince($0) >= 15 }) ?? true else { return }

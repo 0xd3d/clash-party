@@ -58,13 +58,17 @@ func TestIOSPortablePolicy(t *testing.T) {
 				fields := strings.Split(text, ",")
 				var payload, target string
 				var params []string
-				if fields[0] == "MATCH" {
+				ruleName := strings.ToUpper(fields[0])
+				if ruleName == "MATCH" {
 					target = fields[1]
+				} else if ruleName == "NOT" || ruleName == "OR" || ruleName == "AND" || ruleName == "SUB-RULE" {
+					target = fields[len(fields)-1]
+					payload = strings.Join(fields[1:len(fields)-1], ",")
 				} else {
 					payload, target = fields[1], fields[2]
 					params = fields[3:]
 				}
-				rule, err := R.ParseRule(fields[0], payload, target, params, nil)
+				rule, err := R.ParseRule(ruleName, payload, target, params, nil)
 				if err != nil {
 					t.Fatalf("parse %s: %v", text, err)
 				}
@@ -76,6 +80,7 @@ func TestIOSPortablePolicy(t *testing.T) {
 				target                  string
 			}{
 				{"public UDP to CN", "", "101.226.4.6", C.UDP, "iOS 外网"},
+				{"public QUIC UDP443", "grok.com", "104.18.29.234", C.UDP, "REJECT"},
 				{"public UDP STUN", "stun.l.google.com", "74.125.250.129", C.UDP, "iOS 外网"},
 				{"public IPv6 UDP", "", "2001:4860:4860::8888", C.UDP, "iOS 外网"},
 				{"private IPv4 UDP", "", "192.168.1.9", C.UDP, "DIRECT"},
@@ -139,6 +144,9 @@ func TestIOSPortablePolicy(t *testing.T) {
 			for _, scenario := range cases {
 				t.Run(scenario.name, func(t *testing.T) {
 					metadata := &C.Metadata{Host: scenario.host, DstIP: netip.MustParseAddr(scenario.destination), NetWork: scenario.network, DstPort: "443", Type: C.TUN}
+					if scenario.name == "public UDP to CN" {
+						metadata.DstPort = "8000"
+					}
 					if scenario.name == "unknown DoT to CN" {
 						metadata.DstPort = "853"
 					}

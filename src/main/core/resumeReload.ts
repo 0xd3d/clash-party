@@ -8,6 +8,16 @@ export interface ResumeReloadDeps {
   /** When true, a schedule() arriving while an attempt is in-flight queues one trailing run. */
   rescheduleIfInFlight?: boolean
   hasCoreProcess: () => boolean
+  /**
+   * When true, a missing core process (e.g. killed by a timeout during sleep/DarkWake)
+   * is recovered via restartCoreProtected() instead of being silently skipped.
+   */
+  canRecoverMissingCore?: () => boolean
+  /**
+   * Optional check before hot-reload: returns true when a full protected core restart
+   * is required instead of reloadConfig() (e.g. primary physical interface changed during sleep).
+   */
+  shouldRestartInsteadOfReload?: () => Promise<boolean>
   isTunEnabled: () => Promise<boolean>
   isNetworkProtectionEnabled: () => Promise<boolean>
   reloadConfig: () => Promise<void>
@@ -25,6 +35,7 @@ export class ResumeReloadCoordinator {
   private timer: ReturnType<typeof setTimeout> | null = null
   private inFlight: Promise<void> | null = null
   private pendingReschedule = false
+  private forceRestartThisGeneration = false
   private generation = 0
   private readonly initialDelayMs: number
   private readonly retryDelaysMs: readonly number[]
@@ -45,6 +56,7 @@ export class ResumeReloadCoordinator {
       return
     }
     this.pendingReschedule = false
+    this.forceRestartThisGeneration = false
     if (this.timer) clearTimeout(this.timer)
     const targetGeneration = ++this.generation
     this.timer = setTimeout(() => {
@@ -56,6 +68,7 @@ export class ResumeReloadCoordinator {
   cancel(): void {
     this.generation++
     this.pendingReschedule = false
+    this.forceRestartThisGeneration = false
     if (!this.timer) return
     clearTimeout(this.timer)
     this.timer = null
@@ -97,11 +110,44 @@ export class ResumeReloadCoordinator {
   private async runReloadAttempt(targetGeneration: number, attemptIndex: number): Promise<void> {
     if (targetGeneration !== this.generation || this.inFlight) return
     const task = (async () => {
-      if (!this.deps.hasCoreProcess()) return
+      const coreRunning = this.deps.hasCoreProcess()
+      const recoverMissing = !coreRunning && Boolean(this.deps.canRecoverMissingCore?.())
+      if (!coreRunning && !recoverMissing) return
       if (!(await this.deps.isTunEnabled())) return
       if (targetGeneration !== this.generation) return
 
       try {
+        if (recoverMissing) {
+          this.deps.onLog(
+            'warn',
+            `Core process is not running after ${this.reasonLabel}; starting protected core recovery`
+          )
+          await this.deps.restartCoreProtected()
+          if (targetGeneration !== this.generation) return
+          this.forceRestartThisGeneration = false
+          this.deps.onLog('info', `Recovered missing core after ${this.reasonLabel}`)
+          this.deps.notifyStateChanged()
+          return
+        }
+
+        if (!this.forceRestartThisGeneration && this.deps.shouldRestartInsteadOfReload) {
+          this.forceRestartThisGeneration = await this.deps.shouldRestartInsteadOfReload()
+          if (targetGeneration !== this.generation) return
+        }
+
+        if (this.forceRestartThisGeneration) {
+          this.deps.onLog(
+            'info',
+            `Restarting core after ${this.reasonLabel} because primary interface changed`
+          )
+          await this.deps.restartCoreProtected()
+          if (targetGeneration !== this.generation) return
+          this.forceRestartThisGeneration = false
+          this.deps.onLog('info', `Restarted core after ${this.reasonLabel}`)
+          this.deps.notifyStateChanged()
+          return
+        }
+
         await this.deps.reloadConfig()
         if (targetGeneration !== this.generation) return
         this.deps.onLog('info', `Reloaded core config after ${this.reasonLabel}`)
@@ -151,7 +197,9 @@ export class ResumeReloadCoordinator {
   private async runRestartFallback(targetGeneration: number): Promise<void> {
     if (targetGeneration !== this.generation || this.inFlight) return
     const task = (async () => {
-      if (!this.deps.hasCoreProcess()) return
+      const coreRunning = this.deps.hasCoreProcess()
+      const recoverMissing = !coreRunning && Boolean(this.deps.canRecoverMissingCore?.())
+      if (!coreRunning && !recoverMissing) return
       if (!(await this.deps.isTunEnabled())) return
       if (targetGeneration !== this.generation) return
 
@@ -162,6 +210,7 @@ export class ResumeReloadCoordinator {
         )
         await this.deps.restartCoreProtected()
         if (targetGeneration !== this.generation) return
+        this.forceRestartThisGeneration = false
         this.deps.onLog('info', `Recovered core after ${this.reasonLabel} restart fallback`)
         this.deps.notifyStateChanged()
       } catch (error) {

@@ -134,6 +134,8 @@ const coreDNSStates = new WeakMap<
 let appliedCoreRevision = 0
 let coreProcessWatchdog: CoreProcessWatchdog | null = null
 let isRestarting = false
+let isSystemSuspended = false
+let coreStoppedIntentionally = false
 let coreOperationPhase: 'initializing' | 'ready' | 'blocked' | 'shutting-down' = 'ready'
 let coreOperationTail: Promise<void> = Promise.resolve()
 
@@ -786,7 +788,7 @@ function setupCoreListeners(
       return
     }
 
-    if (coreOperationPhase === 'ready') {
+    if (coreOperationPhase === 'ready' && !isSystemSuspended) {
       managerLogger.info('Try Restart Core after unexpected exit')
       if (process.platform === 'darwin' && config.networkProtection) {
         try {
@@ -927,6 +929,7 @@ function setupCoreListeners(
           await startMihomoApiStreams()
         }
       } catch (error) {
+        if (startupSettled) return
         if (process.platform === 'win32' || config.networkProtection)
           failProtectedWindowsTun(String(error))
         else rejectStartup(error)
@@ -962,6 +965,7 @@ async function startCoreInternal(
   forceStop = false
 ): Promise<CoreStartAttempt> {
   ensureNotShuttingDown()
+  coreStoppedIntentionally = false
   if (detached && (await getAppConfig()).networkProtection)
     throw new Error('Release network protection before switching to an unmonitored detached core')
   const config = await prepareCore(detached, skipStop, forceStop)
@@ -1144,6 +1148,7 @@ async function cleanupStoppedCoreResources(): Promise<void> {
 
 export async function stopCore(force = false): Promise<void> {
   ensureCoreOperationAllowed()
+  coreStoppedIntentionally = true
   cancelSystemResumeReload()
   cancelAutomaticRestart()
   return runCoreOperation(() => stopCoreInternal(force, true, true))
@@ -1156,6 +1161,7 @@ export async function stopCore(force = false): Promise<void> {
 // Linux watchdog 也要留到确认退出之后再撤，否则最后一道兜底先于核心消失。
 export async function stopCoreForExit(): Promise<void> {
   coreOperationPhase = 'shutting-down'
+  coreStoppedIntentionally = true
   cancelSystemResumeReload()
   cancelAutomaticRestart()
   stopSystemDNSMonitoring()
@@ -1277,14 +1283,31 @@ export function restartCore(forceStop = false): Promise<void> {
   return trackCoreRestart(() => restartCoreOnce(forceStop))
 }
 
+function canRecoverMissingCore(): boolean {
+  return (
+    coreOperationPhase === 'ready' &&
+    !isSystemSuspended &&
+    !coreStoppedIntentionally &&
+    !isRestarting &&
+    !pendingRestart
+  )
+}
+
 // 系统挂起会带走 TUN 网卡上的路由和 DNS 劫持规则：唤醒后内核进程还在、HTTP 代理端口
 // 也还在，但 TUN 的 DNS 劫持已经不响应（#1231 报告者用 dig 复现过），于是浏览器拿到真实
 // 解析结果，表现为「挂久了就没网」（#159）。用户的手动解法是去 DNS 设置里存一次，
 // 那条路径走的就是 mihomoHotReloadConfig ——内核侧 executor.ApplyConfig 会重跑
 // updateDNS / updateTun / updateIPTables 并 resolver.ResetConnection()，规则随之重建。
-// 这里在 resume 后自动做同一件事，省去用户手动开关。
+// 这里在 resume 后自动做同一件事，省去用户手动开关；若核心在休眠/DarkWake 期间异常丢失
+// 或主网卡在休眠期间发生了切换，则直接走受保护的核心重启来恢复，避免陷入 fail-closed 断网死锁。
 const resumeReloadCoordinator = new ResumeReloadCoordinator({
   hasCoreProcess,
+  canRecoverMissingCore,
+  shouldRestartInsteadOfReload: async () => {
+    if (process.platform !== 'darwin') return false
+    const { recheckPrimaryInterfaceAfterResume } = await import('../sys/networkInterfaceWatcher')
+    return await recheckPrimaryInterfaceAfterResume()
+  },
   isTunEnabled: async () => {
     const appConfig = await getAppConfig()
     if (appConfig.operationMode === 'simple') {
@@ -1319,7 +1342,13 @@ const resumeReloadCoordinator = new ResumeReloadCoordinator({
   }
 })
 
+export function handleSystemSuspend(): void {
+  isSystemSuspended = true
+  cancelSystemResumeReload()
+}
+
 export function handleSystemResume(): void {
+  isSystemSuspended = false
   // 唤醒瞬间物理网卡通常还没重新连上，auto-detect-interface 会认到错误的出口，
   // 等一小会儿再重载。
   interfaceReloadCoordinator.cancel()
@@ -1337,7 +1366,12 @@ const interfaceReloadCoordinator = new ResumeReloadCoordinator({
   retryDelaysMs: [4000, 10_000],
   rescheduleIfInFlight: true,
   hasCoreProcess: () =>
-    hasCoreProcess() && coreOperationPhase === 'ready' && !isRestarting && !pendingRestart,
+    hasCoreProcess() &&
+    coreOperationPhase === 'ready' &&
+    !isSystemSuspended &&
+    !isRestarting &&
+    !pendingRestart,
+  canRecoverMissingCore,
   isTunEnabled: async () => {
     const appConfig = await getAppConfig()
     if (appConfig.operationMode === 'simple') {
@@ -1380,11 +1414,12 @@ export function handlePrimaryInterfaceChange(
   previousInterface: string,
   nextInterface: string
 ): void {
-  if (coreOperationPhase === 'shutting-down') return
-  if (!hasCoreProcess() && !isRestarting && !pendingRestart) return
+  if (coreOperationPhase === 'shutting-down' || isSystemSuspended) return
+  if (!hasCoreProcess() && !isRestarting && !pendingRestart && !canRecoverMissingCore()) return
   managerLogger.info(
     `Scheduling protected core restart after macOS primary interface switch (${previousInterface} -> ${nextInterface})`
   )
+  resumeReloadCoordinator.cancel()
   interfaceReloadCoordinator.schedule()
 }
 

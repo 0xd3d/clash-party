@@ -482,9 +482,11 @@ struct IOSSpeedtestAndProfilesRegressionCheck {
         && appPagesSource.contains("confirmBeforeDisconnectingVPN")
         && appPagesSource.contains("sensitiveDisconnectBlockedHosts")
         && appPagesSource.contains("activeSensitiveHostsBlockingDisconnect")
+        && appPagesSource.contains("closeConnectionsAndStopTunnel")
+        && consoleViewModelSource.contains("func closeConnectionsAndStopTunnel()")
         && consolePresentationDeriversSource.contains("confirmBeforeDisconnectingVPN")
         && consolePresentationDeriversSource.contains("blockDisconnectWhenSensitiveTraffic"),
-      "disconnect confirmation should gate in-app stop actions and block shortcut stop while enabled"
+      "disconnect confirmation should gate in-app stop actions, allow closing lingering connections before stop, and block shortcut stop while enabled"
     )
     let disconnectGuardSource = readRepo("apps/ios/ClashPartyShared/Compatibility/DisconnectSensitiveTrafficGuard.swift")
     expect(

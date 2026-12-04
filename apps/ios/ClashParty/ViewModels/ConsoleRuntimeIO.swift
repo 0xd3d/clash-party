@@ -361,6 +361,19 @@ final class ConsoleRuntimeIO: @unchecked Sendable {
     }
   }
 
+  func closeAllConnections() async throws {
+    try await withCheckedThrowingContinuation { continuation in
+      controlQueue.async {
+        do {
+          try self.controlRuntime.closeAllConnections()
+          continuation.resume(returning: ())
+        } catch {
+          continuation.resume(throwing: error)
+        }
+      }
+    }
+  }
+
   func measureProxyDelay(
     name: String,
     url: String,

@@ -420,6 +420,12 @@ final class MihomoRuntimeBridge: RuntimeBridge {
     SharedStore.readConnections()
   }
 
+  func closeAllConnections() throws {
+    let client = try resolveControllerClientForAppOperation()
+    try client.closeAllConnections()
+    try? SharedStore.writeConnections([])
+  }
+
   func refreshSnapshotIfNeeded() {
     guard role == .app else { return }
     let runtimeStatus = SharedStore.readRuntimeStatus()

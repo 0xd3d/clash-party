@@ -31,12 +31,16 @@ struct RoutingChecks {
     check(rules.contains { $0.payload == "challenges.cloudflare.com" && $0.target == "OpenAI" }, "Authentication routing must survive")
     check(rules.contains { $0.payload == "127.0.0.0/8" && $0.target == "DIRECT" }, "no-resolve must not become the displayed target")
     let strings = RoutingPolicyService.ruleStrings(in: general)
+    let quicRejectIndex = strings.firstIndex(of: "AND,((NETWORK,UDP),(DST-PORT,443)),REJECT")!
     let udpIndex = strings.firstIndex(of: "NETWORK,udp,\(RoutingPolicyService.managedGroupName)")!
     let nonCNIndex = strings.firstIndex(of: "RULE-SET,ios-non-cn,\(RoutingPolicyService.managedGroupName)")!
+    check(quicRejectIndex < udpIndex, "QUIC (UDP:443) REJECT must precede blanket public UDP forwarding")
     check(udpIndex < strings.firstIndex(of: "GEOIP,CN,DIRECT")!, "Public UDP must precede country DIRECT")
     check(nonCNIndex < strings.firstIndex(of: "DOMAIN-SUFFIX,qq.com,DIRECT")!, "Non-CN classification must precede domestic shortcuts")
     check(strings.contains("DOMAIN-SUFFIX,claude.ai,\(RoutingPolicyService.managedGroupName)"), "General routing must cover Claude alongside other external services")
     check(strings.contains("DOMAIN-SUFFIX,claude.app,\(RoutingPolicyService.managedGroupName)"), "General routing must cover claude.app before Geo/rule-set warmup")
+    check(strings.contains("DOMAIN-SUFFIX,grok.com,\(RoutingPolicyService.managedGroupName)"), "General routing must cover grok.com before Geo/rule-set warmup")
+    check(strings.contains("DOMAIN-SUFFIX,x.ai,\(RoutingPolicyService.managedGroupName)"), "General routing must cover x.ai before Geo/rule-set warmup")
     let cnDomainIndex = strings.firstIndex(of: "GEOSITE,cn,DIRECT")!
     let namedPublicIndex = strings.firstIndex(of: "GEOSITE,!private,\(RoutingPolicyService.managedGroupName)")!
     let namedPrivateIndex = strings.firstIndex(of: "GEOSITE,private,\(RoutingPolicyService.managedGroupName)")!

@@ -6,6 +6,10 @@ import {
   type LidSleepHold
 } from '../core/coreStall'
 import { createLogger } from '../utils/logger'
+import {
+  resumeNetworkInterfaceWatcher,
+  suspendNetworkInterfaceWatcher
+} from './networkInterfaceWatcher'
 
 const resumeLogger = createLogger('Resume')
 
@@ -24,13 +28,13 @@ export function initResumeRecovery(): void {
   powerMonitor.on('suspend', () => {
     resumeLogger.info('System sleep or lid close: keeping TUN up and leaving DNS fail-closed')
     recoverAfterResume()
-    void import('../core/manager').then(({ cancelSystemResumeReload }) =>
-      cancelSystemResumeReload()
-    )
+    suspendNetworkInterfaceWatcher()
+    void import('../core/manager').then(({ handleSystemSuspend }) => handleSystemSuspend())
   })
   powerMonitor.on('resume', () => {
     resumeLogger.info('System resumed: keeping TUN up and leaving DNS fail-closed')
     recoverAfterResume()
+    resumeNetworkInterfaceWatcher()
     // Rebuild TUN/DNS hijack after wake (manager delays until the default route is stable).
     void import('../core/manager').then(({ handleSystemResume }) => handleSystemResume())
   })

@@ -13,6 +13,7 @@ public protocol RuntimeBridge {
   func subscribeLogs() -> [RuntimeLogEntry]
   func subscribeTraffic() -> TrafficSnapshot
   func getConnections() -> [ConnectionSnapshot]
+  func closeAllConnections() throws
   func refreshSnapshotIfNeeded()
   func refreshProxyGroupsSnapshotIfNeeded()
   func refreshDataPlaneSnapshotNow()
@@ -195,6 +196,10 @@ public final class StubMihomoRuntimeBridge: RuntimeBridge {
 
   public func getConnections() -> [ConnectionSnapshot] {
     SharedStore.readConnections()
+  }
+
+  public func closeAllConnections() throws {
+    try SharedStore.writeConnections([])
   }
 
   public func refreshSnapshotIfNeeded() {}

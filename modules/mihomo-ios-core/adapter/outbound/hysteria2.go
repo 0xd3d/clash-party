@@ -32,6 +32,7 @@ import (
 	M "github.com/sagernet/sing/common/metadata"
 
 	"github.com/Dreamacro/clash/component/dialer"
+	"github.com/Dreamacro/clash/component/resolver"
 	tlsC "github.com/Dreamacro/clash/component/tls"
 	C "github.com/Dreamacro/clash/constant"
 	"github.com/Dreamacro/clash/log"
@@ -386,6 +387,16 @@ func (h *Hysteria2) dialSession(ctx context.Context, opts ...dialer.Option) (*hy
 	return sess, nil
 }
 
+func isHy2RemoteIPv6UnreachableError(err error) bool {
+	if err == nil {
+		return false
+	}
+	msg := strings.ToLower(err.Error())
+	return strings.Contains(msg, "remote tcp dial error") &&
+		strings.Contains(msg, "tcp6") &&
+		(strings.Contains(msg, "network is unreachable") || strings.Contains(msg, "no route to host"))
+}
+
 func (h *Hysteria2) DialContext(ctx context.Context, metadata *C.Metadata, opts ...dialer.Option) (C.Conn, error) {
 	sess, err := h.getOrDialSession(ctx, opts...)
 	if err != nil {
@@ -400,6 +411,28 @@ func (h *Hysteria2) DialContext(ctx context.Context, metadata *C.Metadata, opts 
 			return nil, err
 		}
 		conn, err = sess.dialTCP(ctx, metadata.RemoteAddress(), h.fastOpen)
+	}
+	if err != nil && metadata != nil && metadata.Host != "" && isHy2RemoteIPv6UnreachableError(err) {
+		var fallbackIP netip.Addr
+		if metadata.DstIP.IsValid() && metadata.DstIP.Is4() && !resolver.IsFakeIP(metadata.DstIP) {
+			fallbackIP = metadata.DstIP
+		} else if r := resolver.DefaultResolver; r != nil {
+			// Only use Clash's configured resolver (never fall back to net.DefaultResolver)
+			// so IPv4 retry remains strictly fail-closed against local/ISP DNS leaks.
+			resolveCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
+			ip, resolveErr := resolver.ResolveIPv4WithResolver(resolveCtx, metadata.Host, r)
+			cancel()
+			if resolveErr == nil && ip.IsValid() && ip.Is4() {
+				fallbackIP = ip
+			}
+		}
+		if fallbackIP.IsValid() {
+			retryConn, retryErr := sess.dialTCP(ctx, net.JoinHostPort(fallbackIP.String(), metadata.DstPort), h.fastOpen)
+			if retryErr == nil {
+				return NewConn(retryConn, h), nil
+			}
+			err = retryErr
+		}
 	}
 	if err != nil {
 		return nil, err

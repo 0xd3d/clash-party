@@ -67,6 +67,13 @@ struct OverviewPage: View {
           set: { if !$0 { sensitiveDisconnectBlockedHosts = nil } }
         )
       ) {
+        Button(
+          L10n.string("tunnel.disconnect.blocked.force_action", "Close Connections & Disconnect"),
+          role: .destructive
+        ) {
+          sensitiveDisconnectBlockedHosts = nil
+          viewModel.closeConnectionsAndStopTunnel()
+        }
         Button(L10n.string("tunnel.disconnect.blocked.action", "OK"), role: .cancel) {
           sensitiveDisconnectBlockedHosts = nil
         }
@@ -77,7 +84,7 @@ struct OverviewPage: View {
           Text(
             L10n.format(
               "tunnel.disconnect.blocked.message",
-              "Sensitive international traffic is still active (%@%@). Swipe away Claude, Google, or other protected apps, wait a few seconds, then try disconnecting again.",
+              "Sensitive international traffic is still active (%@%@). Swipe away Claude, Google, or other protected apps first, or tap Close Connections & Disconnect to terminate lingering sockets and stop VPN.",
               sample,
               extra
             )

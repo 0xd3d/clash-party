@@ -3823,6 +3823,23 @@
         }
       }
     },
+    "tunnel.disconnect.blocked.force_action": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Close Connections & Disconnect"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "关闭连接并断开"
+          }
+        }
+      }
+    },
     "tunnel.disconnect.blocked.more": {
       "extractionState": "manual",
       "localizations": {
@@ -3840,13 +3857,13 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Sensitive international traffic is still active (%1$@%2$@). Swipe away Claude, Google, or other protected apps, wait a few seconds, then try disconnecting again."
+            "value": "Sensitive international traffic is still active (%1$@%2$@). Swipe away Claude, Google, or other protected apps first, or tap Close Connections & Disconnect to terminate lingering sockets and stop VPN."
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "仍有敏感国际流量在传输（%1$@%2$@）。请先划掉 Claude、Google 等受保护 App，等待几秒后再断开。"
+            "value": "仍有敏感国际连接未结束（%1$@%2$@）。建议先划掉 Claude、Google 等受保护 App，若已退出但仍有残留连接，可点「关闭连接并断开」清理连接并立即停止 VPN。"
           }
         }
       }

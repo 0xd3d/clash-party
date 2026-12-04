@@ -111,4 +111,44 @@ describe('macOS primary interface watcher', () => {
       vi.useRealTimers()
     }
   })
+
+  it('suppresses interface switches while suspended and reports the switch via consumeInterfaceChange after resume', async () => {
+    vi.useFakeTimers()
+    try {
+      let current: string | null = 'en10'
+      const switches: Array<[string, string]> = []
+      const tracker = new PrimaryInterfaceTracker({
+        debounceMs: 500,
+        readInterface: async () => current,
+        onInterfaceSwitch: (prev, next) => switches.push([prev, next])
+      })
+
+      await tracker.initialize()
+
+      // Lid closes / system suspends; dock en10 disappears and macOS falls back to en0.
+      tracker.suspend()
+      current = 'en0'
+      tracker.notifyNetworkEvent()
+      await vi.advanceTimersByTimeAsync(2000)
+      await tracker.checkNow()
+      expect(switches).toEqual([])
+      expect(await tracker.consumeInterfaceChange()).toBeNull()
+
+      // System resumes: consumeInterfaceChange observes en10 -> en0 once and updates baseline.
+      tracker.resume()
+      expect(await tracker.consumeInterfaceChange()).toEqual({ previous: 'en10', next: 'en0' })
+      expect(switches).toEqual([])
+      expect(await tracker.consumeInterfaceChange()).toBeNull()
+
+      // Subsequent normal switch after resume still triggers onInterfaceSwitch.
+      current = 'en10'
+      tracker.notifyNetworkEvent()
+      await vi.advanceTimersByTimeAsync(500)
+      expect(switches).toEqual([['en0', 'en10']])
+
+      tracker.dispose()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
 })

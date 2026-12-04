@@ -172,4 +172,93 @@ describe('ResumeReloadCoordinator', () => {
     expect(reloadConfig).toHaveBeenCalledTimes(2)
     expect(deps.notifyStateChanged).toHaveBeenCalledTimes(2)
   })
+
+  it('recovers a missing core after resume when canRecoverMissingCore is true', async () => {
+    const deps = createDeps({
+      hasCoreProcess: vi.fn(() => false),
+      canRecoverMissingCore: vi.fn(() => true)
+    })
+    const coordinator = new ResumeReloadCoordinator(deps)
+
+    coordinator.schedule()
+    await vi.advanceTimersByTimeAsync(5000)
+
+    expect(deps.reloadConfig).not.toHaveBeenCalled()
+    expect(deps.restartCoreProtected).toHaveBeenCalledTimes(1)
+    expect(deps.notifyStateChanged).toHaveBeenCalledTimes(1)
+  })
+
+  it('skips recovery when core is missing and canRecoverMissingCore is false', async () => {
+    const deps = createDeps({
+      hasCoreProcess: vi.fn(() => false),
+      canRecoverMissingCore: vi.fn(() => false)
+    })
+    const coordinator = new ResumeReloadCoordinator(deps)
+
+    coordinator.schedule()
+    await vi.advanceTimersByTimeAsync(5000)
+
+    expect(deps.reloadConfig).not.toHaveBeenCalled()
+    expect(deps.restartCoreProtected).not.toHaveBeenCalled()
+  })
+
+  it('keeps retrying protected restart when an initial attempt kills the core during sleep/DarkWake', async () => {
+    let running = true
+    const reloadConfig = vi.fn().mockImplementationOnce(async () => {
+      running = false
+      throw new Error('Timed out waiting for core API readiness: 30000ms')
+    })
+    const restartCoreProtected = vi.fn().mockImplementation(async () => {
+      running = true
+    })
+    const deps = createDeps({
+      reasonLabel: 'primary interface change',
+      initialDelayMs: 1500,
+      retryDelaysMs: [4000, 10_000],
+      hasCoreProcess: () => running,
+      canRecoverMissingCore: () => true,
+      reloadConfig,
+      inspectGuard: vi.fn().mockResolvedValue(false),
+      restartCoreProtected
+    })
+    const coordinator = new ResumeReloadCoordinator(deps)
+
+    coordinator.schedule()
+    await vi.advanceTimersByTimeAsync(1500)
+    expect(reloadConfig).toHaveBeenCalledTimes(1)
+    expect(running).toBe(false)
+
+    // Retry 1 (+4s) must still run even though running is false, recovering via restartCoreProtected.
+    await vi.advanceTimersByTimeAsync(4000)
+    expect(restartCoreProtected).toHaveBeenCalledTimes(1)
+    expect(running).toBe(true)
+  })
+
+  it('upgrades post-resume hot-reload to protected restart when primary interface changed across sleep', async () => {
+    const shouldRestartInsteadOfReload = vi
+      .fn()
+      .mockResolvedValueOnce(true)
+      .mockResolvedValueOnce(false)
+    const restartCoreProtected = vi
+      .fn()
+      .mockRejectedValueOnce(new Error('transient wifi bringup'))
+      .mockResolvedValueOnce(undefined)
+    const deps = createDeps({
+      shouldRestartInsteadOfReload,
+      restartCoreProtected,
+      inspectGuard: vi.fn().mockResolvedValue(true)
+    })
+    const coordinator = new ResumeReloadCoordinator(deps)
+
+    coordinator.schedule()
+    await vi.advanceTimersByTimeAsync(5000)
+    expect(restartCoreProtected).toHaveBeenCalledTimes(1)
+    expect(deps.reloadConfig).not.toHaveBeenCalled()
+
+    // Retry within the same generation preserves the forced restart decision instead of falling back to hot-reload.
+    await vi.advanceTimersByTimeAsync(10_000)
+    expect(restartCoreProtected).toHaveBeenCalledTimes(2)
+    expect(deps.reloadConfig).not.toHaveBeenCalled()
+    expect(deps.notifyStateChanged).toHaveBeenCalledTimes(1)
+  })
 })

@@ -44,6 +44,7 @@ export interface PrimaryInterfaceTrackerDeps {
 export class PrimaryInterfaceTracker {
   private lastPhysicalInterface: string | null = null
   private initialized = false
+  private suspended = false
   private debounceTimer: ReturnType<typeof setTimeout> | null = null
   private checking = false
   private checkQueued = false
@@ -65,8 +66,23 @@ export class PrimaryInterfaceTracker {
     }
   }
 
-  notifyNetworkEvent(): void {
+  suspend(): void {
     if (this.disposed) return
+    this.suspended = true
+    this.checkQueued = false
+    if (this.debounceTimer) {
+      clearTimeout(this.debounceTimer)
+      this.debounceTimer = null
+    }
+  }
+
+  resume(): void {
+    if (this.disposed) return
+    this.suspended = false
+  }
+
+  notifyNetworkEvent(): void {
+    if (this.disposed || this.suspended) return
     if (this.debounceTimer) clearTimeout(this.debounceTimer)
     this.debounceTimer = setTimeout(() => {
       this.debounceTimer = null
@@ -75,7 +91,7 @@ export class PrimaryInterfaceTracker {
   }
 
   async checkNow(): Promise<void> {
-    if (this.disposed) return
+    if (this.disposed || this.suspended) return
     if (this.checking) {
       this.checkQueued = true
       return
@@ -83,7 +99,7 @@ export class PrimaryInterfaceTracker {
     this.checking = true
     try {
       const current = await this.deps.readInterface()
-      if (this.disposed) return
+      if (this.disposed || this.suspended) return
 
       if (!this.initialized) {
         this.lastPhysicalInterface = current
@@ -118,15 +134,51 @@ export class PrimaryInterfaceTracker {
       )
     } finally {
       this.checking = false
-      if (this.checkQueued && !this.disposed) {
+      if (this.checkQueued && !this.disposed && !this.suspended) {
         this.checkQueued = false
         void this.checkNow()
       }
     }
   }
 
+  /**
+   * Compares the current physical primary interface against the pre-sleep baseline
+   * without invoking onInterfaceSwitch, so the resume coordinator can upgrade a
+   * post-wake hot-reload into a full protected core restart when the interface changed
+   * while the system was asleep.
+   */
+  async consumeInterfaceChange(): Promise<{ previous: string; next: string } | null> {
+    if (this.disposed || this.suspended || !this.initialized) return null
+    try {
+      const current = await this.deps.readInterface()
+      if (this.disposed || this.suspended || !current) return null
+      const previous = this.lastPhysicalInterface
+      if (!previous) {
+        this.lastPhysicalInterface = current
+        return null
+      }
+      if (previous !== current) {
+        this.lastPhysicalInterface = current
+        this.deps.onLog?.(
+          'info',
+          `Detected macOS primary interface switch across sleep: ${previous} -> ${current}`
+        )
+        return { previous, next: current }
+      }
+      return null
+    } catch (error) {
+      this.deps.onLog?.(
+        'warn',
+        `Failed to recheck macOS primary interface after resume: ${error instanceof Error ? error.message : String(error)}`
+      )
+      return null
+    }
+  }
+
   dispose(): void {
     this.disposed = true
+    this.suspended = false
+    this.checkQueued = false
     if (this.debounceTimer) {
       clearTimeout(this.debounceTimer)
       this.debounceTimer = null

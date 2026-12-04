@@ -7,8 +7,11 @@ const mocks = vi.hoisted(() => ({
   patchMihomoConfig: vi.fn(),
   recoverDNS: vi.fn(),
   mihomoHotReloadConfig: vi.fn(),
+  handleSystemSuspend: vi.fn(),
   handleSystemResume: vi.fn(),
-  cancelSystemResumeReload: vi.fn()
+  cancelSystemResumeReload: vi.fn(),
+  suspendNetworkInterfaceWatcher: vi.fn(),
+  resumeNetworkInterfaceWatcher: vi.fn()
 }))
 
 vi.mock('electron', () => ({
@@ -23,8 +26,14 @@ vi.mock('electron', () => ({
 vi.mock('../core/manager', () => ({
   hasCoreProcess: () => true,
   restartCore: mocks.restartCore,
+  handleSystemSuspend: mocks.handleSystemSuspend,
   handleSystemResume: mocks.handleSystemResume,
   cancelSystemResumeReload: mocks.cancelSystemResumeReload
+}))
+
+vi.mock('./networkInterfaceWatcher', () => ({
+  suspendNetworkInterfaceWatcher: mocks.suspendNetworkInterfaceWatcher,
+  resumeNetworkInterfaceWatcher: mocks.resumeNetworkInterfaceWatcher
 }))
 
 vi.mock('../core/mihomoApi', () => ({
@@ -48,8 +57,11 @@ describe('lid sleep', () => {
     mocks.patchMihomoConfig.mockReset()
     mocks.recoverDNS.mockReset()
     mocks.mihomoHotReloadConfig.mockReset()
+    mocks.handleSystemSuspend.mockReset()
     mocks.handleSystemResume.mockReset()
     mocks.cancelSystemResumeReload.mockReset()
+    mocks.suspendNetworkInterfaceWatcher.mockReset()
+    mocks.resumeNetworkInterfaceWatcher.mockReset()
   })
 
   it('does not drop TUN or restore DNS when the lid sleeps', () => {
@@ -65,12 +77,14 @@ describe('lid sleep', () => {
     expect(mocks.recoverDNS).not.toHaveBeenCalled()
   })
 
-  it('keeps TUN up across suspend and resume', async () => {
+  it('keeps TUN up and pauses interface watcher across suspend and resume', async () => {
     initResumeRecovery()
     handlers.suspend()
-    await vi.waitFor(() => expect(mocks.cancelSystemResumeReload).toHaveBeenCalledTimes(1))
+    expect(mocks.suspendNetworkInterfaceWatcher).toHaveBeenCalledTimes(1)
+    await vi.waitFor(() => expect(mocks.handleSystemSuspend).toHaveBeenCalledTimes(1))
     expect(mocks.handleSystemResume).not.toHaveBeenCalled()
     handlers.resume()
+    expect(mocks.resumeNetworkInterfaceWatcher).toHaveBeenCalledTimes(1)
     await vi.waitFor(() => expect(mocks.handleSystemResume).toHaveBeenCalledTimes(1))
     expect(mocks.restartCore).not.toHaveBeenCalled()
     expect(mocks.patchMihomoConfig).not.toHaveBeenCalled()
