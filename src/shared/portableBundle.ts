@@ -468,7 +468,10 @@ export function mergePortableBundleIntoProfileYaml(
       }
       if (
         targetPlatform === 'ios' &&
-        nextGroup.type === 'select' &&
+        (nextGroup.type === 'select' ||
+          nextGroup.type === 'fallback' ||
+          nextGroup.type === 'url-test' ||
+          nextGroup.type === 'load-balance') &&
         nextGroup['empty-fallback'] === undefined
       ) {
         nextGroup['empty-fallback'] = 'REJECT'
@@ -478,7 +481,10 @@ export function mergePortableBundleIntoProfileYaml(
     } else {
       if (
         targetPlatform === 'ios' &&
-        nextGroup.type === 'select' &&
+        (nextGroup.type === 'select' ||
+          nextGroup.type === 'fallback' ||
+          nextGroup.type === 'url-test' ||
+          nextGroup.type === 'load-balance') &&
         nextGroup['empty-fallback'] === undefined
       ) {
         nextGroup['empty-fallback'] = 'REJECT'

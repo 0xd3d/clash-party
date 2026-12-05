@@ -422,11 +422,16 @@ public enum PortableBundleService {
       guard !name.isEmpty else { continue }
       var adjusted = group
       let groupType = (adjusted["type"] as? String)?.lowercased() ?? ""
+      let requiresFailClosedFallback =
+        groupType == "select" ||
+        groupType == "fallback" ||
+        groupType == "url-test" ||
+        groupType == "load-balance"
       if let idx = existingGroupBlocks.firstIndex(where: { $0.name == name }) {
         let hadEmptyFallback = existingGroupBlocks[idx].lines.contains {
           $0.trimmingCharacters(in: .whitespaces).hasPrefix("empty-fallback:")
         }
-        if (hadEmptyFallback || groupType == "select") && adjusted["empty-fallback"] == nil {
+        if (hadEmptyFallback || requiresFailClosedFallback) && adjusted["empty-fallback"] == nil {
           adjusted["empty-fallback"] = "REJECT"
         }
         existingGroupBlocks[idx] = NamedYAMLBlock(
@@ -435,7 +440,7 @@ public enum PortableBundleService {
         )
         updatedGroups.append(name)
       } else {
-        if groupType == "select" && adjusted["empty-fallback"] == nil {
+        if requiresFailClosedFallback && adjusted["empty-fallback"] == nil {
           adjusted["empty-fallback"] = "REJECT"
         }
         existingGroupBlocks.append(

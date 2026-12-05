@@ -103,6 +103,7 @@ type Entry = {
   name?: string
   type?: string
   proxies?: string[]
+  'dialer-proxy'?: string
   use?: string[]
   'include-all'?: boolean
   'include-all-proxies'?: boolean
@@ -168,6 +169,8 @@ export function protectionTarget(profile: Partial<IMihomoConfig>, selected = '')
       for (const child of entry.proxies) verify(child, new Set([...ancestors, target]))
     } else if (!entry.type || /^(direct|reject|pass|compatible)$/i.test(entry.type)) {
       throw new Error('Protection requires a concrete proxy transport')
+    } else if (typeof entry['dialer-proxy'] === 'string' && entry['dialer-proxy'].trim()) {
+      verify(entry['dialer-proxy'].trim(), new Set([...ancestors, target]))
     }
   }
   verify(name, new Set())
@@ -229,15 +232,22 @@ export function applyNetworkProtectionPolicy(profile: IMihomoConfig, settings: S
   if (profile.tun?.enable !== true || profile.mode !== 'rule')
     throw new Error('Network protection requires an enabled TUN in rule mode')
   const target = protectionTarget(profile, settings.networkProtectionProxyGroup)
+  const proxies = (profile.proxies ?? []) as Entry[]
   const groups = (profile['proxy-groups'] ?? []) as Array<Entry & { 'empty-fallback'?: string }>
   const hardened = new Set<string>()
   const harden = (name: string): void => {
     if (hardened.has(name)) return
     hardened.add(name)
     const group = groups.find((entry) => entry.name === name)
-    if (!group) return
-    group['empty-fallback'] = 'REJECT'
-    for (const member of group.proxies ?? []) harden(member)
+    if (group) {
+      group['empty-fallback'] = 'REJECT'
+      for (const member of group.proxies ?? []) harden(member)
+      return
+    }
+    const proxy = proxies.find((entry) => entry.name === name)
+    if (typeof proxy?.['dialer-proxy'] === 'string' && proxy['dialer-proxy'].trim()) {
+      harden(proxy['dialer-proxy'].trim())
+    }
   }
   harden(target)
   if (!profile.dns?.enable) throw new Error('Network protection requires the core DNS listener')

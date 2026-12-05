@@ -260,4 +260,41 @@ describe('protected runtime policy', () => {
     const routeWarnings = findings.filter((f) => f.level === 'warning' && f.id.startsWith('route'))
     expect(routeWarnings).toEqual([])
   })
+
+  it('transitively verifies and hardens dialer-proxy transit groups against DIRECT leaks and cycles', () => {
+    const safeChained = profile()
+    safeChained.proxies = [
+      { name: 'Transit-1', type: 'hysteria2', server: '198.51.100.10', port: 443 },
+      { name: 'Transit-2', type: 'vless', server: '198.51.100.10', port: 443 },
+      {
+        name: 'Landing',
+        type: 'http',
+        server: 'proxy.example.net',
+        port: 44445,
+        'dialer-proxy': 'Auto-Transit'
+      }
+    ] as unknown as []
+    const transitGroup = {
+      name: 'Auto-Transit',
+      type: 'fallback',
+      proxies: ['Transit-1', 'Transit-2']
+    } as Record<string, unknown>
+    safeChained['proxy-groups'] = [
+      { name: 'Protected', type: 'select', proxies: ['Landing'] },
+      transitGroup
+    ] as unknown as []
+
+    applyNetworkProtectionPolicy(safeChained, enabled)
+    expect(transitGroup['empty-fallback']).toBe('REJECT')
+
+    const leakyTransit = structuredClone(safeChained)
+    const groups = leakyTransit['proxy-groups'] as unknown as Array<Record<string, unknown>>
+    groups[1].proxies = ['Transit-1', 'DIRECT']
+    expect(() => protectionTarget(leakyTransit)).toThrow('direct fallback')
+
+    const cyclicTransit = structuredClone(safeChained)
+    const cyclicGroups = cyclicTransit['proxy-groups'] as unknown as Array<Record<string, unknown>>
+    cyclicGroups[1].proxies = ['Landing']
+    expect(() => protectionTarget(cyclicTransit)).toThrow('cycle')
+  })
 })

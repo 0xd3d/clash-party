@@ -375,4 +375,51 @@ describe('privacy configuration audit', () => {
     expect(brokenFinding?.detail).toContain('dns(Missing Group)')
     expect(brokenFinding?.detail).toContain('rule(Missing-Rule-Target)')
   })
+
+  it('flags unsafe dialer-proxy leaks and reports leaf-coupled dialer-proxy hints', () => {
+    const leafCoupled = profile({
+      proxies: [
+        { name: 'Transit-1', type: 'hysteria2', server: '203.0.113.10', port: 443 },
+        { name: 'Transit-2', type: 'vless', server: '203.0.113.10', port: 443 },
+        {
+          name: 'Landing-1',
+          type: 'http',
+          server: 'proxy.example.net',
+          port: 44445,
+          'dialer-proxy': 'Transit-1'
+        }
+      ],
+      'proxy-groups': [
+        { name: 'My Route', type: 'select', proxies: ['Auto-Transit', 'Transit-1', 'Transit-2'] },
+        { name: 'Auto-Transit', type: 'fallback', proxies: ['Transit-1', 'Transit-2'] },
+        { name: 'Landing-Group', type: 'select', proxies: ['Landing-1'] }
+      ]
+    })
+    expect(finding(leafCoupled, 'unsafeDialerProxy')).toBeUndefined()
+    expect(finding(leafCoupled, 'dialerProxyLeafCoupling')).toEqual({
+      id: 'dialerProxyLeafCoupling',
+      level: 'info',
+      detail: 'Landing-1:Transit-1->Auto-Transit'
+    })
+
+    const unsafe = profile({
+      proxies: [
+        {
+          name: 'Landing-1',
+          type: 'http',
+          server: 'proxy.example.net',
+          port: 44445,
+          'dialer-proxy': 'Leaky-Transit'
+        }
+      ],
+      'proxy-groups': [
+        { name: 'My Route', type: 'select', proxies: ['Landing-1'] },
+        { name: 'Leaky-Transit', type: 'fallback', proxies: ['DIRECT'] }
+      ]
+    })
+    expect(finding(unsafe, 'unsafeDialerProxy')?.level).toBe('error')
+    expect(finding(unsafe, 'unsafeDialerProxy')?.detail).toContain(
+      'direct-fallback(Landing-1->Leaky-Transit)'
+    )
+  })
 })
