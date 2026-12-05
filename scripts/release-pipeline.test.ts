@@ -65,11 +65,24 @@ describe('immutable fork releases', () => {
     expect(workflow.jobs.packages.needs).toEqual(['release-policy', 'checks'])
     expect(workflow.jobs['darwin-arm64'].needs).toEqual(['release-policy', 'checks'])
     expect(workflow.jobs['darwin-arm64']['runs-on']).toBe('macos-15')
+    expect(workflow.jobs['darwin-arm64-retry-wait']['runs-on']).toBe('ubuntu-latest')
+    expect(workflow.jobs['darwin-arm64-retry-wait'].needs).toEqual([
+      'release-policy',
+      'checks',
+      'darwin-arm64'
+    ])
+    expect(String(workflow.jobs['darwin-arm64-retry-wait'].if)).toContain('!cancelled()')
+    expect(String(workflow.jobs['darwin-arm64-retry-wait'].if)).toContain(
+      "needs.darwin-arm64.result == 'failure'"
+    )
+    expect(String(workflow.jobs['darwin-arm64-retry-wait'].if)).toContain(
+      "needs.darwin-arm64.result == 'cancelled'"
+    )
     expect(workflow.jobs['darwin-arm64-retry']['runs-on']).toBe('macos-15')
     expect(workflow.jobs['darwin-arm64-retry'].needs).toEqual([
       'release-policy',
       'checks',
-      'darwin-arm64'
+      'darwin-arm64-retry-wait'
     ])
     expect([workflow.jobs.plan.needs].flat()).toEqual(['release-policy'])
     expect(workflow.jobs['release-policy'].needs).toBeUndefined()

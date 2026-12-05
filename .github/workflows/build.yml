@@ -150,12 +150,28 @@ jobs:
           platform: darwin
           arch: arm64
 
-  darwin-arm64-retry:
+  darwin-arm64-retry-wait:
     if: |
       always() &&
+      !cancelled() &&
       needs.release-policy.outputs.run_release == 'true' &&
-      needs.darwin-arm64.result == 'failure'
+      needs.checks.result == 'success' &&
+      (needs.darwin-arm64.result == 'failure' || needs.darwin-arm64.result == 'cancelled')
     needs: [release-policy, checks, darwin-arm64]
+    name: darwin arm64 retry wait
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Wait for macOS arm64 hosted runner capacity
+        run: sleep 300
+
+  darwin-arm64-retry:
+    if: |
+      !cancelled() &&
+      needs.release-policy.outputs.run_release == 'true' &&
+      needs.checks.result == 'success' &&
+      needs.darwin-arm64-retry-wait.result == 'success'
+    needs: [release-policy, checks, darwin-arm64-retry-wait]
     name: darwin arm64 retry
     runs-on: macos-15
     timeout-minutes: 60
@@ -164,8 +180,6 @@ jobs:
       npm_config_target_arch: arm64
       BUILD_NUMBER: ${{ github.run_number }}
     steps:
-      - name: Wait for macOS arm64 hosted runner capacity
-        run: sleep 300
       - uses: actions/checkout@v6
         with:
           persist-credentials: false
@@ -177,6 +191,7 @@ jobs:
   publish:
     if: |
       always() &&
+      !cancelled() &&
       needs.release-policy.outputs.run_release == 'true' &&
       needs.plan.result == 'success' &&
       needs.checks.result == 'success' &&
