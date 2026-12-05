@@ -832,7 +832,7 @@ final class ConsoleViewModel: ObservableObject {
     guard let documents = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first else {
       return false
     }
-    let proxyName = proxyNodes.first(where: { $0.name != "DIRECT" })?.name ?? "KR-Primary"
+    let proxyName = proxyNodes.first(where: { $0.name != "DIRECT" })?.name ?? ""
     let timeoutMilliseconds = 45_000
     let probeURLs = [
       ("gstatic_204", "https://www.gstatic.com/generate_204"),

@@ -127,6 +127,63 @@ function dnsOutbound(server: string): string | undefined {
   }
 }
 
+function isBuiltInTarget(target: string, allowRules = false): boolean {
+  const upper = target.toUpperCase()
+  return (
+    upper === 'DIRECT' ||
+    upper === 'PASS' ||
+    upper === 'COMPATIBLE' ||
+    upper === 'GLOBAL' ||
+    isReject(upper) ||
+    (allowRules && upper === 'RULES')
+  )
+}
+
+function findBrokenOutboundRefs(
+  profile: Partial<IMihomoConfig>,
+  outbounds: NamedOutbound[],
+  rules: ReturnType<typeof parseAuditRule>[]
+): string[] {
+  const known = new Set(outbounds.map((item) => item.name))
+  const broken = new Set<string>()
+
+  if (Array.isArray(profile.proxies)) {
+    for (const proxy of profile.proxies as unknown[]) {
+      if (!proxy || typeof proxy !== 'object') continue
+      const record = proxy as Record<string, unknown>
+      const dialerProxy =
+        typeof record['dialer-proxy'] === 'string' ? record['dialer-proxy'].trim() : ''
+      if (dialerProxy && !isBuiltInTarget(dialerProxy) && !known.has(dialerProxy)) {
+        const name = typeof record.name === 'string' ? record.name : 'proxy'
+        broken.add(`dialer-proxy(${name}->${dialerProxy})`)
+      }
+    }
+  }
+
+  const dns = profile.dns
+  const dnsServers: string[] = [
+    ...strings(dns?.nameserver),
+    ...strings(dns?.fallback),
+    ...Object.values(dns?.['nameserver-policy'] ?? {}).flatMap((entry) =>
+      typeof entry === 'string' ? [entry] : strings(entry)
+    )
+  ]
+  for (const server of dnsServers) {
+    const outbound = dnsOutbound(server)
+    if (outbound && !isBuiltInTarget(outbound, true) && !known.has(outbound)) {
+      broken.add(`dns(${outbound})`)
+    }
+  }
+
+  for (const rule of rules) {
+    if (rule.target && !isBuiltInTarget(rule.target) && !known.has(rule.target)) {
+      broken.add(`rule(${rule.target})`)
+    }
+  }
+
+  return [...broken]
+}
+
 /** Read-only configuration hints. No sockets, OS changes, or network leak measurements. */
 export function auditPrivacyConfig(
   profile: Partial<IMihomoConfig>,
@@ -290,6 +347,11 @@ export function auditPrivacyConfig(
       )
         add('udpUnknownTarget', 'warning', rule.raw)
     }
+  }
+
+  const brokenRefs = findBrokenOutboundRefs(profile, outbounds, rules)
+  if (brokenRefs.length > 0) {
+    add('brokenOutboundRef', 'error', brokenRefs.join(', '))
   }
 
   return findings

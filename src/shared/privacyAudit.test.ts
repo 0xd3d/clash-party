@@ -338,4 +338,41 @@ describe('privacy configuration audit', () => {
     expect(finding(leakyFallback, 'dnsProxyOutbound')?.level).toBe('warning')
     expect(finding(leakyFallback, 'udpGroupSelection')?.level).toBe('warning')
   })
+
+  it('flags broken dialer-proxy, DNS outbound, and rule target references', () => {
+    expect(finding(profile(), 'brokenOutboundRef')).toBeUndefined()
+
+    const broken = profile({
+      proxies: [
+        { name: 'Transit-JP', type: 'hysteria2', server: '203.0.113.10', port: 443 },
+        {
+          name: 'Landing-US',
+          type: 'http',
+          server: '203.0.113.20',
+          port: 44445,
+          'dialer-proxy': 'Old-KR-Node'
+        }
+      ],
+      'proxy-groups': [{ name: 'My Route', type: 'select', proxies: ['Transit-JP', 'Landing-US'] }],
+      dns: {
+        enable: true,
+        ipv6: false,
+        nameserver: ['https://1.1.1.1/dns-query#My%20Route'],
+        'nameserver-policy': {
+          '+.example.com': ['https://1.1.1.1/dns-query#Missing%20Group']
+        }
+      },
+      rules: [
+        'DOMAIN-SUFFIX,example.com,Missing-Rule-Target',
+        'NETWORK,udp,My Route',
+        'MATCH,My Route'
+      ]
+    })
+
+    const brokenFinding = finding(broken, 'brokenOutboundRef')
+    expect(brokenFinding?.level).toBe('error')
+    expect(brokenFinding?.detail).toContain('dialer-proxy(Landing-US->Old-KR-Node)')
+    expect(brokenFinding?.detail).toContain('dns(Missing Group)')
+    expect(brokenFinding?.detail).toContain('rule(Missing-Rule-Target)')
+  })
 })

@@ -13,6 +13,7 @@ export {
   createProfile,
   getProfileStr,
   setProfileStr,
+  saveProfileStr,
   changeCurrentProfile,
   updateProfileItem,
   convertMrsRuleset
