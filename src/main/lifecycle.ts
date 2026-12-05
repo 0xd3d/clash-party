@@ -10,6 +10,7 @@ import { triggerSysProxy, disableSysProxySync } from './sys/sysproxy'
 import { cleanupNetworkInterfaceWatcher } from './sys/networkInterfaceWatcher'
 import { sharedLanPortableSyncServer } from './resolve/portableSyncServer'
 import { closeTrafficUsage } from './traffic/recorder'
+import { stopMonitor } from './resolve/trafficMonitor'
 import { exePath } from './utils/dirs'
 import { saveMainWindowState } from './window'
 
@@ -117,6 +118,7 @@ export function setupAppLifecycle(): void {
       const cleanupTasks: Promise<unknown>[] = [
         stopCoreForExit(),
         closeTrafficUsage(),
+        stopMonitor(),
         sharedLanPortableSyncServer.stop()
       ]
       if (process.platform === 'darwin') {

@@ -6,13 +6,20 @@ import path from 'path'
 import { managerLogger } from '../utils/logger'
 import { mihomoCoreDir } from '../utils/dirs'
 import { getAxios } from './mihomoApi'
+import {
+  WINDOWS_CORE_EXECUTABLES as windowsCoreExecutables,
+  isInaccessibleCoreProcess,
+  isPidAlive,
+  verifyProcessOwner
+} from './processInspect'
+
+export { isInaccessibleCoreProcess, isPidAlive, verifyProcessOwner }
 
 const execFilePromise = promisify(execFile)
 
 // 常量
 const CORE_READY_MAX_RETRIES = 30
 const CORE_READY_RETRY_INTERVAL_MS = 100
-const windowsCoreExecutables = ['mihomo.exe', 'mihomo-alpha.exe', 'mihomo-smart.exe']
 
 export async function cleanupSocketFile(): Promise<void> {
   if (process.platform === 'win32') {
@@ -116,22 +123,6 @@ async function terminateProcess(pid: number): Promise<void> {
   }
 }
 
-// Best-effort check whether a PID is still alive without actually killing it.
-// process.kill(pid, 0) throws ESRCH when the process is gone and EPERM when
-// it is alive but owned by another user (we treat that as "alive, don't touch").
-function isPidAlive(pid: number): boolean {
-  if (!Number.isFinite(pid) || pid <= 0) return false
-  try {
-    process.kill(pid, 0)
-    return true
-  } catch (error) {
-    const code = (error as NodeJS.ErrnoException).code
-    if (code === 'ESRCH') return false
-    // EPERM etc: assume alive so we err on the side of NOT deleting a live socket.
-    return true
-  }
-}
-
 export async function cleanupUnixSockets(): Promise<void> {
   const uid = process.getuid?.() ?? 'user'
 
@@ -217,48 +208,5 @@ export async function waitForCoreReady(): Promise<void> {
 
       await new Promise((resolve) => setTimeout(resolve, CORE_READY_RETRY_INTERVAL_MS))
     }
-  }
-}
-
-function normalizeProcessName(name: string): string {
-  return name
-    .trim()
-    .replace(/\.exe$/i, '')
-    .toLowerCase()
-}
-
-export async function verifyProcessOwner(
-  pid: number,
-  expectedNames: readonly string[]
-): Promise<boolean> {
-  try {
-    process.kill(pid, 0)
-  } catch {
-    return false
-  }
-
-  try {
-    let processName = ''
-    if (process.platform === 'win32') {
-      const { stdout } = await execFilePromise(
-        'tasklist',
-        ['/FI', `PID eq ${pid}`, '/FO', 'CSV', '/NH'],
-        { windowsHide: true, timeout: 1000 }
-      )
-      const match = stdout.match(/^"([^"]+)","(\d+)"/m)
-      if (!match || parseInt(match[2], 10) !== pid) return false
-      processName = match[1]
-    } else {
-      const nameField = process.platform === 'darwin' ? 'ucomm=' : 'comm='
-      const { stdout } = await execFilePromise('ps', ['-p', `${pid}`, '-o', nameField], {
-        timeout: 1000
-      })
-      processName = stdout.trim().split(/\r?\n/, 1)[0] || ''
-    }
-
-    const normalizedName = normalizeProcessName(processName)
-    return expectedNames.some((name) => normalizeProcessName(name) === normalizedName)
-  } catch {
-    return false
   }
 }

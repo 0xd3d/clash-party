@@ -1,19 +1,22 @@
 import { exec, execFile } from 'child_process'
 import { promisify } from 'util'
-import { stat } from 'fs/promises'
+import { readFile, stat } from 'fs/promises'
 import { existsSync } from 'fs'
 import path from 'path'
 import { app, dialog, ipcMain } from 'electron'
 import { getAppConfig, getControledMihomoConfig, patchControledMihomoConfig } from '../config'
-import { mihomoCorePath, mihomoCoreDir } from '../utils/dirs'
+import { dataDir, mihomoCorePath, mihomoCoreDir } from '../utils/dirs'
 import { managerLogger } from '../utils/logger'
 import { checkAutoRun, enableAutoRun } from '../sys/autoRun'
 import i18next from '../../shared/i18n'
 import { checkAdminPrivileges } from './admin'
 import { repairMacTrafficCores } from './macDNSGuard'
+import { isInaccessibleCoreProcess } from './processInspect'
 
 const execPromise = promisify(exec)
 const execFilePromise = promisify(execFile)
+// 枚举全部进程的 tasklist 在开机或繁忙时可能要 3 秒以上，超时就漏掉提权内核（#2322）
+const WINDOWS_PROCESS_SCAN_TIMEOUT = 10000
 
 // 内核名称白名单
 const ALLOWED_CORES = ['mihomo', 'mihomo-alpha', 'mihomo-smart'] as const
@@ -103,6 +106,11 @@ export async function checkHighPrivilegeCore(): Promise<boolean> {
         return false
       }
 
+      if (await checkElevatedPidFileCore()) {
+        managerLogger.info('Found high privilege core left by lightweight mode')
+        return true
+      }
+
       const hasHighPrivilegeProcess = await checkHighPrivilegeMihomoProcess()
       if (hasHighPrivilegeProcess) {
         managerLogger.info('Found high privilege mihomo process running')
@@ -126,6 +134,14 @@ export async function checkHighPrivilegeCore(): Promise<boolean> {
   return false
 }
 
+// 轻量模式会把后台内核的 PID 写进 core.pid。只查这一个 PID，不依赖枚举全部进程，任务列表超时时也能认出来
+async function checkElevatedPidFileCore(): Promise<boolean> {
+  const pidString = await readFile(path.join(dataDir(), 'core.pid'), 'utf-8').catch(() => '')
+  const pid = parseInt(pidString.trim(), 10)
+  if (isNaN(pid)) return false
+  return isInaccessibleCoreProcess(pid)
+}
+
 async function checkHighPrivilegeMihomoProcess(): Promise<boolean> {
   const mihomoExecutables =
     process.platform === 'win32'
@@ -138,7 +154,7 @@ async function checkHighPrivilegeMihomoProcess(): Promise<boolean> {
       try {
         const result = await execFilePromise('tasklist', ['/FO', 'CSV', '/NH'], {
           windowsHide: true,
-          timeout: 3000,
+          timeout: WINDOWS_PROCESS_SCAN_TIMEOUT,
           maxBuffer: 4 * 1024 * 1024
         })
         stdout = result.stdout
@@ -173,7 +189,7 @@ async function checkHighPrivilegeMihomoProcess(): Promise<boolean> {
             '-Command',
             `Get-Process -Id ${pidArgs} -ErrorAction SilentlyContinue | Select-Object Name,Id,Path | ConvertTo-Json -Compress`
           ],
-          { windowsHide: true, timeout: 4000, maxBuffer: 4 * 1024 * 1024 }
+          { windowsHide: true, timeout: WINDOWS_PROCESS_SCAN_TIMEOUT, maxBuffer: 4 * 1024 * 1024 }
         )
 
         if (!processInfo.trim()) return false
