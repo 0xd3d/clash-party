@@ -297,38 +297,41 @@ void writeMessage(HANDLE pipe, const std::string& message) {
 }
 
 // IF_TYPE_PROP_VIRTUAL alone is insufficient: match the adapter's actual driver service as well.
-bool wintunService(const GUID& interfaceGuid) {
+std::wstring adapterDriverService(const GUID& interfaceGuid) {
   wchar_t guidText[40]{};
   ng::require(StringFromGUID2(interfaceGuid, guidText, 40) > 0, "Cannot format interface GUID");
   HDEVINFO devices = SetupDiGetClassDevsW(&GUID_DEVCLASS_NET, nullptr, nullptr, DIGCF_PRESENT);
   if (devices == INVALID_HANDLE_VALUE) winCheck(GetLastError(), "Enumerate network devices");
-  bool matches = false;
+  std::wstring matchedService;
   try {
     SP_DEVINFO_DATA device{};
     device.cbSize = sizeof(device);
     for (DWORD index = 0; SetupDiEnumDeviceInfo(devices, index, &device); index++) {
-      wchar_t service[256]{};
-      DWORD type = 0;
-      DWORD serviceLength = 0;
-      if (!SetupDiGetDeviceRegistryPropertyW(devices, &device, SPDRP_SERVICE, &type,
-                                              reinterpret_cast<PBYTE>(service), sizeof(service), &serviceLength) ||
-          type != REG_SZ || serviceLength < sizeof(wchar_t) || serviceLength > sizeof(service) ||
-          serviceLength % sizeof(wchar_t) != 0 || service[serviceLength / sizeof(wchar_t) - 1] != L'\0' ||
-          _wcsicmp(service, L"Wintun") != 0) continue;
       HKEY key = SetupDiOpenDevRegKey(devices, &device, DICS_FLAG_GLOBAL, 0, DIREG_DRV, KEY_READ);
       if (key == INVALID_HANDLE_VALUE) continue;
+      DWORD type = 0;
       wchar_t instance[256]{};
       DWORD length = sizeof(instance);
       const auto result = RegQueryValueExW(key, L"NetCfgInstanceId", nullptr, &type,
-                                         reinterpret_cast<LPBYTE>(instance), &length);
+                                           reinterpret_cast<LPBYTE>(instance), &length);
       RegCloseKey(key);
-      if (result == ERROR_SUCCESS && type == REG_SZ && length >= sizeof(wchar_t) &&
-          length <= sizeof(instance) && length % sizeof(wchar_t) == 0 && instance[(length / sizeof(wchar_t)) - 1] == L'\0' &&
-          _wcsicmp(instance, guidText) == 0) { matches = true; break; }
+      if (result != ERROR_SUCCESS || type != REG_SZ || length < sizeof(wchar_t) ||
+          length > sizeof(instance) || length % sizeof(wchar_t) != 0 ||
+          instance[(length / sizeof(wchar_t)) - 1] != L'\0' || _wcsicmp(instance, guidText) != 0)
+        continue;
+      wchar_t service[256]{};
+      DWORD serviceLength = 0;
+      if (SetupDiGetDeviceRegistryPropertyW(devices, &device, SPDRP_SERVICE, &type,
+                                            reinterpret_cast<PBYTE>(service), sizeof(service), &serviceLength) &&
+          type == REG_SZ && serviceLength >= sizeof(wchar_t) && serviceLength <= sizeof(service) &&
+          serviceLength % sizeof(wchar_t) == 0 && service[serviceLength / sizeof(wchar_t) - 1] == L'\0') {
+        matchedService.assign(service);
+      }
+      break;
     }
   } catch (...) { SetupDiDestroyDeviceInfoList(devices); throw; }
   SetupDiDestroyDeviceInfoList(devices);
-  return matches;
+  return matchedService;
 }
 struct TunIdentity { NET_LUID luid{}; NET_IFINDEX index = 0; };
 std::optional<TunIdentity> resolveTun(const std::wstring& name) {
@@ -337,17 +340,32 @@ std::optional<TunIdentity> resolveTun(const std::wstring& name) {
   std::unique_ptr<MIB_IF_TABLE2, decltype(&FreeMibTable)> table(raw, &FreeMibTable);
   std::optional<NET_LUID> luid;
   for (ULONG index = 0; index < table->NumEntries; index++) {
-    if (_wcsicmp(table->Table[index].Alias, name.c_str()) != 0) continue;
+    const auto& entry = table->Table[index];
+    if (_wcsicmp(entry.Alias, name.c_str()) != 0) continue;
+    // After a previous core exits, Windows can retain a phantom Wintun entry in GetIfTable2
+    // with IfOperStatusNotPresent after WintunCloseAdapter already removed its PnP device node.
+    // Ignore non-present ghost entries so arm never rejects a tearing-down/stale TUN alias,
+    // while any present non-Wintun interface (e.g. Ethernet/Wi-Fi) is still rejected immediately.
+    if (entry.OperStatus == IfOperStatusNotPresent) continue;
     ng::require(!luid.has_value(), "Ambiguous TUN alias");
-    luid = table->Table[index].InterfaceLuid;
+    luid = entry.InterfaceLuid;
   }
   if (!luid) return std::nullopt;
   MIB_IF_ROW2 row{};
   row.InterfaceLuid = *luid;
   winCheck(GetIfEntry2(&row), "Inspect TUN interface");
-  ng::require(row.Type == IF_TYPE_PROP_VIRTUAL && !row.InterfaceAndOperStatusFlags.HardwareInterface &&
-                  !row.InterfaceAndOperStatusFlags.ConnectorPresent && wintunService(row.InterfaceGuid),
-              "The configured TUN alias is not a Wintun virtual interface");
+  const auto service = adapterDriverService(row.InterfaceGuid);
+  const bool isWintun = _wcsicmp(service.c_str(), L"Wintun") == 0;
+  const bool valid = row.Type == IF_TYPE_PROP_VIRTUAL && !row.InterfaceAndOperStatusFlags.HardwareInterface &&
+                     !row.InterfaceAndOperStatusFlags.ConnectorPresent && isWintun;
+  if (!valid) {
+    throw std::runtime_error("The configured TUN alias is not a Wintun virtual interface (type=" +
+                             std::to_string(row.Type) + ", hw=" +
+                             std::to_string(row.InterfaceAndOperStatusFlags.HardwareInterface ? 1 : 0) +
+                             ", conn=" + std::to_string(row.InterfaceAndOperStatusFlags.ConnectorPresent ? 1 : 0) +
+                             ", oper=" + std::to_string(static_cast<int>(row.OperStatus)) +
+                             ", svc=" + (service.empty() ? std::string("none") : utf8(service)) + ")");
+  }
   return TunIdentity{row.InterfaceLuid, row.InterfaceIndex};
 }
 

@@ -112,6 +112,7 @@ describe('Windows guard native build and boundary', () => {
       'ng::allowTun(candidate.corePid, candidate.process.valid(), candidate.tun.has_value())'
     )
     expect(source).toContain('candidate.tun.reset()')
+    expect(source).toContain('IfOperStatusNotPresent')
     const installer = readFileSync(new URL('../build/installer.nsh', import.meta.url), 'utf8')
     expect(installer).toContain('sc.exe" stop ClashPartyNetworkGuard')
     expect(installer).toContain('sc.exe" delete ClashPartyNetworkGuard')
