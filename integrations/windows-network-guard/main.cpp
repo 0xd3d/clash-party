@@ -681,12 +681,55 @@ DWORD WINAPI guardServiceCtrlHandler(DWORD control, DWORD eventType, LPVOID even
   }
 }
 
+std::wstring guardServiceErrorPath() {
+  std::wstring base(MAX_PATH, L'\0');
+  const DWORD len = GetEnvironmentVariableW(L"ProgramData", base.data(), static_cast<DWORD>(base.size()));
+  if (len > 0 && len < base.size()) {
+    base.resize(len);
+  } else {
+    base = L"C:\\ProgramData";
+  }
+  return base + L"\\ClashParty\\guard-service-error.txt";
+}
+
+void writeGuardServiceError(const std::string& message) {
+  try {
+    const auto path = guardServiceErrorPath();
+    CreateDirectoryW(fs::path(path).parent_path().c_str(), nullptr);
+    Handle file(CreateFileW(path.c_str(), GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr,
+                            CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr));
+    if (!file.valid()) return;
+    const auto bounded = message.substr(0, 256);
+    DWORD written = 0;
+    WriteFile(file.value, bounded.data(), static_cast<DWORD>(bounded.size()), &written, nullptr);
+  } catch (...) {}
+}
+
+void clearGuardServiceError() {
+  DeleteFileW(guardServiceErrorPath().c_str());
+}
+
+std::string readGuardServiceError() {
+  Handle file(CreateFileW(guardServiceErrorPath().c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE,
+                          nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr));
+  if (!file.valid()) return {};
+  std::string out(256, '\0');
+  DWORD read = 0;
+  if (!ReadFile(file.value, out.data(), static_cast<DWORD>(out.size()), &read, nullptr) || read == 0) return {};
+  out.resize(read);
+  return out;
+}
+
 void serveSession(const std::wstring& sid, DWORD targetSession, bool emitReady, HANDLE stopEvent,
-                  bool reportServiceRunning) {
-  // A process in an inheritable kill-on-close job would not survive an app crash.
-  BOOL inJob = FALSE;
-  if (!IsProcessInJob(GetCurrentProcess(), nullptr, &inJob)) winCheck(GetLastError(), "Inspect process job");
-  ng::require(!inJob, "Guard must be launched as an independent process outside an inherited Windows job");
+                  bool reportServiceRunning, bool requireNoJob) {
+  if (requireNoJob) {
+    // A direct child in an inheritable kill-on-close job would not survive an app crash.
+    // Windows Services hosted by services.exe are already independent of the app's job tree
+    // even when Windows 11 SCM/OS assigns services to a system accounting job.
+    BOOL inJob = FALSE;
+    if (!IsProcessInJob(GetCurrentProcess(), nullptr, &inJob)) winCheck(GetLastError(), "Inspect process job");
+    ng::require(!inJob, "Guard must be launched as an independent process outside an inherited Windows job");
+  }
   // Filtering is machine-wide. Refuse a second session/user owner rather than install two
   // incompatible global policies whose respective core exceptions would block each other.
   PSECURITY_DESCRIPTOR ownerSecurity = nullptr;
@@ -758,7 +801,7 @@ void serveSession(const std::wstring& sid, DWORD targetSession, bool emitReady, 
 }
 
 void serve(const std::wstring& sid) {
-  serveSession(sid, currentSession(), true, nullptr, false);
+  serveSession(sid, currentSession(), true, nullptr, false, true);
 }
 
 void WINAPI guardServiceMain(DWORD argc, LPWSTR* argv) {
@@ -766,9 +809,10 @@ void WINAPI guardServiceMain(DWORD argc, LPWSTR* argv) {
   if (!g_guardServiceStatusHandle) return;
 
   reportGuardServiceState(SERVICE_START_PENDING, NO_ERROR, 3000);
+  clearGuardServiceError();
   DWORD exitCode = NO_ERROR;
   try {
-    ng::require(argc == 3 && argv[1] != nullptr && argv[2] != nullptr,
+    ng::require(argc == 3 && argv != nullptr && argv[1] != nullptr && argv[2] != nullptr,
                 "ClashPartyNetworkGuard service requires target SID and session");
     const std::wstring targetSid(argv[1]);
     validateTargetSid(targetSid);
@@ -777,10 +821,15 @@ void WINAPI guardServiceMain(DWORD argc, LPWSTR* argv) {
     Handle stopEvent(CreateEventW(nullptr, TRUE, FALSE, nullptr));
     handleCheck(stopEvent, "Create guard service stop event");
     g_guardStopEvent = stopEvent.value;
-    serveSession(targetSid, targetSession, false, stopEvent.value, true);
+    serveSession(targetSid, targetSession, false, stopEvent.value, true, false);
     g_guardStopEvent = nullptr;
+  } catch (const std::exception& error) {
+    g_guardStopEvent = nullptr;
+    writeGuardServiceError(error.what());
+    exitCode = ERROR_GEN_FAILURE;
   } catch (...) {
     g_guardStopEvent = nullptr;
+    writeGuardServiceError("Unexpected guard service failure");
     exitCode = ERROR_GEN_FAILURE;
   }
   reportGuardServiceState(SERVICE_STOPPED, exitCode);
@@ -861,6 +910,7 @@ int startViaGuardService(const std::wstring& sid) {
     }
   }
 
+  clearGuardServiceError();
   LPCWSTR serviceArgs[2] = {sid.c_str(), sessionStr.c_str()};
   if (!StartServiceW(service.value, 2, serviceArgs)) {
     const DWORD err = GetLastError();
@@ -881,6 +931,10 @@ int startViaGuardService(const std::wstring& sid) {
     if (QueryServiceStatusEx(service.value, SC_STATUS_PROCESS_INFO, reinterpret_cast<LPBYTE>(&ssp),
                              sizeof(ssp), &needed) &&
         ssp.dwCurrentState == SERVICE_STOPPED) {
+      const auto detail = readGuardServiceError();
+      if (!detail.empty()) {
+        throw std::runtime_error("ClashPartyNetworkGuard service failed: " + detail);
+      }
       throw std::runtime_error("ClashPartyNetworkGuard service exited before opening command pipe (" +
                                std::to_string(ssp.dwWin32ExitCode) + ")");
     }

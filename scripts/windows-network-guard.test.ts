@@ -96,6 +96,10 @@ describe('Windows guard native build and boundary', () => {
     expect(source).toContain('SERVICE_DEMAND_START')
     expect(source).toContain('QueryServiceStatusEx')
     expect(source).toContain('QueryServiceConfigW')
+    expect(source).toContain('serveSession(sid, currentSession(), true, nullptr, false, true)')
+    expect(source).toContain(
+      'serveSession(targetSid, targetSession, false, stopEvent.value, true, false)'
+    )
     expect(source).toContain('install-boot-guard')
     expect(source).toContain('boot-disable')
     expect(source).toContain('uninstall-boot-guard')
