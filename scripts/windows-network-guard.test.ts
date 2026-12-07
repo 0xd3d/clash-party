@@ -88,9 +88,14 @@ describe('Windows guard native build and boundary', () => {
     expect(ipHelperHeader).toBeGreaterThan(ipTypesHeader)
     expect(source).not.toContain('#include <netioapi.h>')
     expect(main.indexOf('L"--self-test"')).toBeLessThan(main.indexOf('elevatedUser('))
+    expect(main.indexOf('L"--guard-service"')).toBeLessThan(main.indexOf('elevatedUser('))
     expect(source).toContain('FWPM_SESSION_FLAG_DYNAMIC')
     expect(source).toContain('FWPM_FILTER_FLAG_BOOTTIME')
     expect(source).toContain('StartServiceCtrlDispatcherW')
+    expect(source).toContain('ClashPartyNetworkGuard')
+    expect(source).toContain('SERVICE_DEMAND_START')
+    expect(source).toContain('QueryServiceStatusEx')
+    expect(source).toContain('QueryServiceConfigW')
     expect(source).toContain('install-boot-guard')
     expect(source).toContain('boot-disable')
     expect(source).toContain('uninstall-boot-guard')
@@ -103,6 +108,9 @@ describe('Windows guard native build and boundary', () => {
       'ng::allowTun(candidate.corePid, candidate.process.valid(), candidate.tun.has_value())'
     )
     expect(source).toContain('candidate.tun.reset()')
+    const installer = readFileSync(new URL('../build/installer.nsh', import.meta.url), 'utf8')
+    expect(installer).toContain('sc.exe" stop ClashPartyNetworkGuard')
+    expect(installer).toContain('sc.exe" delete ClashPartyNetworkGuard')
   })
 
   it.skipIf(process.platform === 'win32')(

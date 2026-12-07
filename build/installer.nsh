@@ -69,6 +69,8 @@ FunctionEnd
     nsExec::ExecToLog '"$INSTDIR\resources\files\party.mihomo.network-guard.exe" uninstall-boot-guard'
   nsExec::ExecToLog '"$SYSDIR\sc.exe" stop ClashPartyBootGuard'
   nsExec::ExecToLog '"$SYSDIR\sc.exe" delete ClashPartyBootGuard'
+  nsExec::ExecToLog '"$SYSDIR\sc.exe" stop ClashPartyNetworkGuard'
+  nsExec::ExecToLog '"$SYSDIR\sc.exe" delete ClashPartyNetworkGuard'
 
   ${If} $deleteUserData == "1"
     # Electron user data is always stored for the current user.

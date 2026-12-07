@@ -129,23 +129,135 @@ std::wstring elevatedUser(HANDLE process) {
   LocalFree(text);
   return result;
 }
+class ScHandle {
+ public:
+  SC_HANDLE value = nullptr;
+  ScHandle() = default;
+  explicit ScHandle(SC_HANDLE handle) : value(handle) {}
+  ~ScHandle() { reset(); }
+  ScHandle(const ScHandle&) = delete;
+  ScHandle& operator=(const ScHandle&) = delete;
+  ScHandle(ScHandle&& other) noexcept : value(std::exchange(other.value, nullptr)) {}
+  ScHandle& operator=(ScHandle&& other) noexcept {
+    if (this != &other) {
+      reset();
+      value = std::exchange(other.value, nullptr);
+    }
+    return *this;
+  }
+  void reset() {
+    if (value) CloseServiceHandle(value);
+    value = nullptr;
+  }
+  bool valid() const { return value != nullptr; }
+};
+
+constexpr wchar_t SessionGuardServiceName[] = L"ClashPartyNetworkGuard";
+constexpr wchar_t SessionGuardServiceDisplayName[] = L"Clash Party Session Network Guard";
+
 DWORD currentSession() {
   DWORD session = 0;
   if (!ProcessIdToSessionId(GetCurrentProcessId(), &session)) winCheck(GetLastError(), "Read logon session");
   return session;
 }
-std::wstring pipeName(const std::wstring& sid) {
-  return L"\\\\.\\pipe\\ClashParty.NetworkGuard.v1." + sid + L"." + std::to_wstring(currentSession());
+std::wstring pipeNameFor(const std::wstring& sid, DWORD session) {
+  return L"\\\\.\\pipe\\ClashParty.NetworkGuard.v1." + sid + L"." + std::to_wstring(session);
 }
-Handle verifyPeer(DWORD pid, const std::wstring& sid) {
+std::wstring pipeName(const std::wstring& sid) {
+  return pipeNameFor(sid, currentSession());
+}
+DWORD parseSessionId(const std::wstring& value) {
+  ng::require(!value.empty() && value.size() <= 10 &&
+                  value.find_first_not_of(L"0123456789") == std::wstring::npos,
+              "Invalid target logon session");
+  const auto parsed = std::stoull(value);
+  ng::require(parsed <= std::numeric_limits<DWORD>::max(), "Invalid target logon session");
+  return static_cast<DWORD>(parsed);
+}
+void validateTargetSid(const std::wstring& sid) {
+  ng::require(!sid.empty() && sid.size() <= 128 && sid != L"S-1-5-18", "Invalid target user SID");
+  PSID rawSid = nullptr;
+  if (!ConvertStringSidToSidW(sid.c_str(), &rawSid) || !rawSid)
+    winCheck(GetLastError(), "Validate target user SID");
+  LocalFree(rawSid);
+}
+bool isVerifiedGuardServiceProcess(DWORD pid, const std::wstring& expectedPath) {
+  ScHandle scm(OpenSCManagerW(nullptr, nullptr, SC_MANAGER_CONNECT));
+  if (!scm.valid()) return false;
+  ScHandle service(OpenServiceW(scm.value, SessionGuardServiceName, SERVICE_QUERY_STATUS | SERVICE_QUERY_CONFIG));
+  if (!service.valid()) return false;
+  SERVICE_STATUS_PROCESS ssp{};
+  DWORD needed = 0;
+  if (!QueryServiceStatusEx(service.value, SC_STATUS_PROCESS_INFO, reinterpret_cast<LPBYTE>(&ssp),
+                            sizeof(ssp), &needed))
+    return false;
+  if ((ssp.dwCurrentState != SERVICE_RUNNING && ssp.dwCurrentState != SERVICE_START_PENDING) ||
+      ssp.dwProcessId != pid)
+    return false;
+  DWORD configBytes = 0;
+  QueryServiceConfigW(service.value, nullptr, 0, &configBytes);
+  if (GetLastError() != ERROR_INSUFFICIENT_BUFFER || configBytes < sizeof(QUERY_SERVICE_CONFIGW) ||
+      configBytes > 65536)
+    return false;
+  std::vector<std::uint8_t> buffer(configBytes);
+  auto* config = reinterpret_cast<QUERY_SERVICE_CONFIGW*>(buffer.data());
+  if (!QueryServiceConfigW(service.value, config, configBytes, &configBytes) || !config->lpBinaryPathName)
+    return false;
+  const std::wstring expectedBinary = L"\"" + expectedPath + L"\" --guard-service";
+  return equalPath(config->lpBinaryPathName, expectedBinary);
+}
+bool waitGuardServiceStopped(DWORD timeoutMs) {
+  ScHandle scm(OpenSCManagerW(nullptr, nullptr, SC_MANAGER_CONNECT));
+  if (!scm.valid()) return false;
+  ScHandle service(OpenServiceW(scm.value, SessionGuardServiceName, SERVICE_QUERY_STATUS));
+  if (!service.valid()) return true;
+  const auto deadline = GetTickCount64() + timeoutMs;
+  for (;;) {
+    SERVICE_STATUS_PROCESS ssp{};
+    DWORD needed = 0;
+    if (!QueryServiceStatusEx(service.value, SC_STATUS_PROCESS_INFO, reinterpret_cast<LPBYTE>(&ssp),
+                              sizeof(ssp), &needed))
+      return false;
+    if (ssp.dwCurrentState == SERVICE_STOPPED) return true;
+    if (GetTickCount64() >= deadline) return false;
+    Sleep(50);
+  }
+}
+Handle verifyClientPeer(DWORD pid, const std::wstring& sid, DWORD expectedSession) {
   Handle process(OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION | SYNCHRONIZE, FALSE, pid));
   handleCheck(process, "Open IPC peer");
   DWORD session = std::numeric_limits<DWORD>::max();
   if (!ProcessIdToSessionId(pid, &session)) winCheck(GetLastError(), "Read IPC peer session");
-  ng::require(session == currentSession() && elevatedUser(process.value) == sid &&
+  ng::require(session == expectedSession && elevatedUser(process.value) == sid &&
                   equalPath(processPath(process.value), selfPath()),
               "IPC peer identity does not match this elevated helper");
   return process;
+}
+struct VerifiedServer {
+  Handle process;
+  bool canSynchronize = false;
+};
+VerifiedServer verifyServerPeer(DWORD pid, const std::wstring& sid) {
+  bool canSync = true;
+  Handle process(OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION | SYNCHRONIZE, FALSE, pid));
+  if (!process.valid() && GetLastError() == ERROR_ACCESS_DENIED) {
+    canSync = false;
+    process = Handle(OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid));
+  }
+  handleCheck(process, "Open IPC peer");
+  DWORD session = std::numeric_limits<DWORD>::max();
+  if (!ProcessIdToSessionId(pid, &session)) winCheck(GetLastError(), "Read IPC peer session");
+  const auto expectedPath = selfPath();
+  const bool sameImage = equalPath(processPath(process.value), expectedPath);
+  if (session == currentSession()) {
+    ng::require(sameImage && elevatedUser(process.value) == sid,
+                "IPC peer identity does not match this elevated helper");
+    return {std::move(process), canSync};
+  }
+  if (session == 0 && sameImage && isVerifiedGuardServiceProcess(pid, expectedPath)) {
+    return {std::move(process), canSync};
+  }
+  throw std::runtime_error("IPC peer identity does not match this elevated helper");
 }
 
 DWORD io(HANDLE pipe, bool write, std::vector<std::uint8_t>& bytes) {
@@ -508,21 +620,69 @@ std::string absentStatus() {
 std::string errorJson(const std::exception& error) {
   return "{\"protocolVersion\":1,\"error\":" + json(error.what()) + '}';
 }
-void connect(HANDLE pipe) {
+bool connect(HANDLE pipe, HANDLE stopEvent = nullptr) {
   Handle event(CreateEventW(nullptr, TRUE, FALSE, nullptr));
   handleCheck(event, "Create connection event");
   OVERLAPPED overlapped{};
   overlapped.hEvent = event.value;
   if (!ConnectNamedPipe(pipe, &overlapped)) {
     const DWORD error = GetLastError();
-    if (error == ERROR_PIPE_CONNECTED) return;
+    if (error == ERROR_PIPE_CONNECTED) return true;
     if (error != ERROR_IO_PENDING) winCheck(error, "Accept local client");
-    winCheck(WaitForSingleObject(event.value, INFINITE) == WAIT_OBJECT_0 ? ERROR_SUCCESS : GetLastError(), "Wait for local client");
+    if (stopEvent) {
+      HANDLE waits[2] = {event.value, stopEvent};
+      const DWORD waited = WaitForMultipleObjects(2, waits, FALSE, INFINITE);
+      if (waited == WAIT_OBJECT_0 + 1) {
+        CancelIoEx(pipe, &overlapped);
+        DWORD ignored = 0;
+        GetOverlappedResult(pipe, &overlapped, &ignored, TRUE);
+        return false;
+      }
+      winCheck(waited == WAIT_OBJECT_0 ? ERROR_SUCCESS : GetLastError(), "Wait for local client");
+    } else {
+      winCheck(WaitForSingleObject(event.value, INFINITE) == WAIT_OBJECT_0 ? ERROR_SUCCESS : GetLastError(),
+               "Wait for local client");
+    }
     DWORD transferred = 0;
-    if (!GetOverlappedResult(pipe, &overlapped, &transferred, FALSE)) winCheck(GetLastError(), "Complete local connection");
+    if (!GetOverlappedResult(pipe, &overlapped, &transferred, FALSE))
+      winCheck(GetLastError(), "Complete local connection");
+  }
+  return true;
+}
+
+SERVICE_STATUS_HANDLE g_guardServiceStatusHandle = nullptr;
+HANDLE g_guardStopEvent = nullptr;
+
+void reportGuardServiceState(DWORD state, DWORD win32ExitCode = NO_ERROR, DWORD waitHint = 0) {
+  if (!g_guardServiceStatusHandle) return;
+  SERVICE_STATUS status{};
+  status.dwServiceType = SERVICE_WIN32_OWN_PROCESS;
+  status.dwCurrentState = state;
+  status.dwControlsAccepted = (state == SERVICE_RUNNING) ? (SERVICE_ACCEPT_STOP | SERVICE_ACCEPT_SHUTDOWN) : 0;
+  status.dwWin32ExitCode = win32ExitCode;
+  status.dwWaitHint = waitHint;
+  SetServiceStatus(g_guardServiceStatusHandle, &status);
+}
+
+DWORD WINAPI guardServiceCtrlHandler(DWORD control, DWORD eventType, LPVOID eventData, LPVOID context) {
+  (void)eventType;
+  (void)eventData;
+  (void)context;
+  switch (control) {
+    case SERVICE_CONTROL_STOP:
+    case SERVICE_CONTROL_SHUTDOWN:
+      reportGuardServiceState(SERVICE_STOP_PENDING, NO_ERROR, 3000);
+      if (g_guardStopEvent) SetEvent(g_guardStopEvent);
+      return NO_ERROR;
+    case SERVICE_CONTROL_INTERROGATE:
+      return NO_ERROR;
+    default:
+      return ERROR_CALL_NOT_IMPLEMENTED;
   }
 }
-void serve(const std::wstring& sid) {
+
+void serveSession(const std::wstring& sid, DWORD targetSession, bool emitReady, HANDLE stopEvent,
+                  bool reportServiceRunning) {
   // A process in an inheritable kill-on-close job would not survive an app crash.
   BOOL inJob = FALSE;
   if (!IsProcessInJob(GetCurrentProcess(), nullptr, &inJob)) winCheck(GetLastError(), "Inspect process job");
@@ -546,30 +706,34 @@ void serve(const std::wstring& sid) {
   if (!ConvertStringSecurityDescriptorToSecurityDescriptorW(descriptor.c_str(), SDDL_REVISION_1, &security, nullptr))
     winCheck(GetLastError(), "Create pipe ACL");
   SECURITY_ATTRIBUTES attributes{sizeof(SECURITY_ATTRIBUTES), security, FALSE};
-  Handle pipe(CreateNamedPipeW(pipeName(sid).c_str(), PIPE_ACCESS_DUPLEX | FILE_FLAG_OVERLAPPED | FILE_FLAG_FIRST_PIPE_INSTANCE,
+  Handle pipe(CreateNamedPipeW(pipeNameFor(sid, targetSession).c_str(),
+                               PIPE_ACCESS_DUPLEX | FILE_FLAG_OVERLAPPED | FILE_FLAG_FIRST_PIPE_INSTANCE,
                                PIPE_TYPE_MESSAGE | PIPE_READMODE_MESSAGE | PIPE_WAIT | PIPE_REJECT_REMOTE_CLIENTS,
                                1, static_cast<DWORD>(ng::MaxMessage), static_cast<DWORD>(ng::MaxMessage), ng::IoTimeoutMs, &attributes));
   LocalFree(security);
   handleCheck(pipe, "Create private local command pipe");
   Guard guard;
-  std::cout << "READY\n" << std::flush;
+  if (reportServiceRunning) reportGuardServiceState(SERVICE_RUNNING);
+  if (emitReady) std::cout << "READY\n" << std::flush;
   for (;;) {
+    if (stopEvent && WaitForSingleObject(stopEvent, 0) == WAIT_OBJECT_0) return;
     try {
-      connect(pipe.value);
+      if (!connect(pipe.value, stopEvent)) return;
     } catch (...) {
       // A client connecting and disappearing before authentication must not terminate the
       // rule owner. Keep the existing guard and recover the listener independently.
       DisconnectNamedPipe(pipe.value);
-      Sleep(50);
+      if (stopEvent && WaitForSingleObject(stopEvent, 50) == WAIT_OBJECT_0) return;
+      if (!stopEvent) Sleep(50);
       continue;
     }
     bool shouldExit = false;
     std::string response;
     try {
       const auto bytes = readMessage(pipe.value);
-      ULONG client = 0;
-      if (!GetNamedPipeClientProcessId(pipe.value, &client)) winCheck(GetLastError(), "Identify local client");
-      verifyPeer(client, sid);
+      ULONG clientPid = 0;
+      if (!GetNamedPipeClientProcessId(pipe.value, &clientPid)) winCheck(GetLastError(), "Identify local client");
+      verifyClientPeer(clientPid, sid, targetSession);
       const auto request = ng::decode(bytes);
       if (request.operation == ng::Operation::Arm || request.operation == ng::Operation::Acquire)
         guard.replace(prepare(request, sid));
@@ -592,6 +756,47 @@ void serve(const std::wstring& sid) {
     if (shouldExit) return;
   }
 }
+
+void serve(const std::wstring& sid) {
+  serveSession(sid, currentSession(), true, nullptr, false);
+}
+
+void WINAPI guardServiceMain(DWORD argc, LPWSTR* argv) {
+  g_guardServiceStatusHandle = RegisterServiceCtrlHandlerExW(SessionGuardServiceName, guardServiceCtrlHandler, nullptr);
+  if (!g_guardServiceStatusHandle) return;
+
+  reportGuardServiceState(SERVICE_START_PENDING, NO_ERROR, 3000);
+  DWORD exitCode = NO_ERROR;
+  try {
+    ng::require(argc == 3 && argv[1] != nullptr && argv[2] != nullptr,
+                "ClashPartyNetworkGuard service requires target SID and session");
+    const std::wstring targetSid(argv[1]);
+    validateTargetSid(targetSid);
+    const DWORD targetSession = parseSessionId(argv[2]);
+
+    Handle stopEvent(CreateEventW(nullptr, TRUE, FALSE, nullptr));
+    handleCheck(stopEvent, "Create guard service stop event");
+    g_guardStopEvent = stopEvent.value;
+    serveSession(targetSid, targetSession, false, stopEvent.value, true);
+    g_guardStopEvent = nullptr;
+  } catch (...) {
+    g_guardStopEvent = nullptr;
+    exitCode = ERROR_GEN_FAILURE;
+  }
+  reportGuardServiceState(SERVICE_STOPPED, exitCode);
+}
+
+int runGuardService() {
+  SERVICE_TABLE_ENTRYW table[] = {
+      {const_cast<LPWSTR>(SessionGuardServiceName), guardServiceMain},
+      {nullptr, nullptr},
+  };
+  if (!StartServiceCtrlDispatcherW(table)) {
+    winCheck(GetLastError(), "Start ClashPartyNetworkGuard service dispatcher");
+  }
+  return 0;
+}
+
 int client(const ng::Request& request, const std::wstring& sid) {
   const auto name = pipeName(sid);
   Handle pipe(CreateFileW(name.c_str(), GENERIC_READ | GENERIC_WRITE, 0, nullptr, OPEN_EXISTING, FILE_FLAG_OVERLAPPED, nullptr));
@@ -606,7 +811,7 @@ int client(const ng::Request& request, const std::wstring& sid) {
   }
   ULONG server = 0;
   if (!GetNamedPipeServerProcessId(pipe.value, &server)) winCheck(GetLastError(), "Identify guard server");
-  const auto serverProcess = verifyPeer(server, sid);
+  const auto serverPeer = verifyServerPeer(server, sid);
   DWORD mode = PIPE_READMODE_MESSAGE;
   if (!SetNamedPipeHandleState(pipe.value, &mode, nullptr, nullptr)) winCheck(GetLastError(), "Set pipe message mode");
   auto bytes = ng::encode(request);
@@ -615,28 +820,107 @@ int client(const ng::Request& request, const std::wstring& sid) {
   ng::require(response.size() > 1 && (response[0] == '0' || response[0] == '1'), "Invalid helper response");
   std::vector<std::uint8_t> ack{6};
   io(pipe.value, true, ack);
-  if (response[0] == '0' && request.operation == ng::Operation::Release)
-    ng::require(WaitForSingleObject(serverProcess.value, ng::IoTimeoutMs) == WAIT_OBJECT_0,
-                "Guard released its rules but did not finish exiting");
+  if (response[0] == '0' && request.operation == ng::Operation::Release) {
+    if (serverPeer.canSynchronize) {
+      ng::require(WaitForSingleObject(serverPeer.process.value, ng::IoTimeoutMs) == WAIT_OBJECT_0,
+                  "Guard released its rules but did not finish exiting");
+    } else {
+      ng::require(waitGuardServiceStopped(ng::IoTimeoutMs),
+                  "Guard released its rules but service did not finish stopping");
+    }
+  }
   std::cout << std::string(response.begin() + 1, response.end()) << '\n';
   return response[0] == '0' ? 0 : 1;
 }
 
-int start(const std::wstring& sid) {
-  auto child = ng::launch::independent(selfPath(), L"serve");
-  const auto line = ng::launch::startupLine(child);
-  if (line != "READY") {
-    // This bounded startup message comes only from our canonical executable. Preserve the
-    // native error JSON instead of hiding it behind an eventual pipe-not-found error.
-    if (line.rfind("{\"protocolVersion\":1,\"error\":", 0) != 0)
-      throw std::runtime_error("Invalid independent guard startup response");
-    std::cout << line << '\n';
-    return 1;
+int startViaGuardService(const std::wstring& sid) {
+  const std::wstring sessionStr = std::to_wstring(currentSession());
+  const std::wstring binaryPath = L"\"" + selfPath() + L"\" --guard-service";
+  ScHandle scm(OpenSCManagerW(nullptr, nullptr, SC_MANAGER_CONNECT | SC_MANAGER_CREATE_SERVICE));
+  if (!scm.valid()) winCheck(GetLastError(), "Open Service Control Manager for session guard");
+
+  ScHandle service(OpenServiceW(scm.value, SessionGuardServiceName, SERVICE_ALL_ACCESS));
+  if (!service.valid()) {
+    service = ScHandle(CreateServiceW(
+        scm.value, SessionGuardServiceName, SessionGuardServiceDisplayName, SERVICE_ALL_ACCESS,
+        SERVICE_WIN32_OWN_PROCESS, SERVICE_DEMAND_START, SERVICE_ERROR_NORMAL, binaryPath.c_str(),
+        nullptr, nullptr, L"BFE\0", nullptr, nullptr));
+    if (!service.valid()) winCheck(GetLastError(), "Create ClashPartyNetworkGuard service");
+  } else {
+    SERVICE_STATUS_PROCESS ssp{};
+    DWORD needed = 0;
+    if (QueryServiceStatusEx(service.value, SC_STATUS_PROCESS_INFO, reinterpret_cast<LPBYTE>(&ssp),
+                             sizeof(ssp), &needed) &&
+        ssp.dwCurrentState == SERVICE_STOP_PENDING) {
+      waitGuardServiceStopped(3000);
+    }
+    if (!ChangeServiceConfigW(service.value, SERVICE_WIN32_OWN_PROCESS, SERVICE_DEMAND_START,
+                              SERVICE_ERROR_NORMAL, binaryPath.c_str(), nullptr, nullptr, L"BFE\0",
+                              nullptr, nullptr, SessionGuardServiceDisplayName)) {
+      winCheck(GetLastError(), "Update ClashPartyNetworkGuard service config");
+    }
+  }
+
+  LPCWSTR serviceArgs[2] = {sid.c_str(), sessionStr.c_str()};
+  if (!StartServiceW(service.value, 2, serviceArgs)) {
+    const DWORD err = GetLastError();
+    if (err != ERROR_SERVICE_ALREADY_RUNNING) {
+      winCheck(err, "Start ClashPartyNetworkGuard service");
+    }
+  }
+
+  const auto name = pipeName(sid);
+  const auto deadline = GetTickCount64() + 6000;
+  for (;;) {
+    if (WaitNamedPipeW(name.c_str(), 100)) break;
+    const DWORD waitErr = GetLastError();
+    if (waitErr == ERROR_SEM_TIMEOUT) break;
+    if (waitErr != ERROR_FILE_NOT_FOUND) winCheck(waitErr, "Wait for session guard command pipe");
+    SERVICE_STATUS_PROCESS ssp{};
+    DWORD needed = 0;
+    if (QueryServiceStatusEx(service.value, SC_STATUS_PROCESS_INFO, reinterpret_cast<LPBYTE>(&ssp),
+                             sizeof(ssp), &needed) &&
+        ssp.dwCurrentState == SERVICE_STOPPED) {
+      throw std::runtime_error("ClashPartyNetworkGuard service exited before opening command pipe (" +
+                               std::to_string(ssp.dwWin32ExitCode) + ")");
+    }
+    if (GetTickCount64() >= deadline) {
+      throw std::runtime_error("ClashPartyNetworkGuard service did not confirm startup within 6 seconds");
+    }
+    Sleep(50);
   }
   ng::Request status;
   status.operation = ng::Operation::Status;
-  // Reuse authenticated IPC: READY alone is not proof of a working command pipe.
   return client(status, sid);
+}
+
+int start(const std::wstring& sid) {
+  try {
+    auto child = ng::launch::independent(selfPath(), L"serve");
+    const auto line = ng::launch::startupLine(child);
+    if (line != "READY") {
+      // This bounded startup message comes only from our canonical executable. Preserve the
+      // native error JSON instead of hiding it behind an eventual pipe-not-found error.
+      if (line.rfind("{\"protocolVersion\":1,\"error\":", 0) != 0)
+        throw std::runtime_error("Invalid independent guard startup response");
+      std::cout << line << '\n';
+      return 1;
+    }
+    ng::Request status;
+    status.operation = ng::Operation::Status;
+    // Reuse authenticated IPC: READY alone is not proof of a working command pipe.
+    return client(status, sid);
+  } catch (const std::exception& error) {
+    const std::string reason = error.what();
+    if (reason.find("retained the guard in a parent job") == std::string::npos &&
+        reason.find("parent Windows job must permit breakaway") == std::string::npos) {
+      throw;
+    }
+    // Windows 11 UAC / PCA / Task Scheduler / remote launchers often attach a non-breakaway
+    // parent job. Fall back to an on-demand SCM service launched by services.exe outside every
+    // user-session job while preserving identical dynamic WFP ownership and IPC authentication.
+    return startViaGuardService(sid);
+  }
 }
 
 ng::Request arguments(int argc, wchar_t** argv) {
@@ -676,28 +960,7 @@ ng::Request arguments(int argc, wchar_t** argv) {
 //          it automatically once the user-session runtime guard mutex appears,
 //          or whenever boot-disable / service stop is triggered (zero lockout).
 
-class ScHandle {
- public:
-  SC_HANDLE value = nullptr;
-  ScHandle() = default;
-  explicit ScHandle(SC_HANDLE handle) : value(handle) {}
-  ~ScHandle() { reset(); }
-  ScHandle(const ScHandle&) = delete;
-  ScHandle& operator=(const ScHandle&) = delete;
-  ScHandle(ScHandle&& other) noexcept : value(std::exchange(other.value, nullptr)) {}
-  ScHandle& operator=(ScHandle&& other) noexcept {
-    if (this != &other) {
-      reset();
-      value = std::exchange(other.value, nullptr);
-    }
-    return *this;
-  }
-  void reset() {
-    if (value) CloseServiceHandle(value);
-    value = nullptr;
-  }
-  bool valid() const { return value != nullptr; }
-};
+// Shared ScHandle is defined near the top of this file.
 
 constexpr GUID BootProviderKey = {
     0xe9a1b7c4, 0x8d52, 0x4f31, {0x9b, 0x18, 0x7c, 0x64, 0xe2, 0xd0, 0xa1, 0x01}};
@@ -1261,6 +1524,9 @@ int wmain(int argc, wchar_t** argv) {
     }
     if (argc == 2 && std::wstring(argv[1]) == L"--service") {
       return runBootService();
+    }
+    if (argc == 2 && std::wstring(argv[1]) == L"--guard-service") {
+      return runGuardService();
     }
     const auto sid = elevatedUser(GetCurrentProcess());
     if (argc == 2 && std::wstring(argv[1]) == L"start") return start(sid);
