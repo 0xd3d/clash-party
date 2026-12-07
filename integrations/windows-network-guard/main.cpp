@@ -1172,37 +1172,48 @@ void addPreLogonLayerRules(HANDLE engine, const GUID& providerKey, const GUID& s
   addPreLogonFilter(engine, providerKey, sublayerKey, flags, layer, FWP_ACTION_BLOCK, 0, {}, ids);
 }
 
+const GUID BootLayers[] = {
+    FWPM_LAYER_ALE_AUTH_CONNECT_V4,
+    FWPM_LAYER_ALE_AUTH_CONNECT_V6,
+    FWPM_LAYER_ALE_AUTH_RECV_ACCEPT_V4,
+    FWPM_LAYER_ALE_AUTH_RECV_ACCEPT_V6,
+};
+
 void removeOwnedBootFiltersOnEngine(HANDLE engine) {
-  FWPM_FILTER_ENUM_TEMPLATE0 tmpl{};
-  tmpl.providerKey = const_cast<GUID*>(&BootProviderKey);
-  tmpl.enumType = FWP_FILTER_ENUM_OVERLAPPING;
-  tmpl.actionMask = 0xFFFFFFFF;
-  HANDLE enumHandle = nullptr;
-  winCheck(FwpmFilterCreateEnumHandle0(engine, &tmpl, &enumHandle), "Enumerate owned boot-guard filters");
-  try {
-    for (;;) {
-      FWPM_FILTER0** entries = nullptr;
-      UINT32 returned = 0;
-      winCheck(FwpmFilterEnum0(engine, enumHandle, 128, &entries, &returned), "Read owned boot-guard filters");
-      if (returned == 0) {
-        if (entries) FwpmFreeMemory0(reinterpret_cast<void**>(&entries));
-        break;
-      }
-      for (UINT32 i = 0; i < returned; ++i) {
-        if (entries[i] && entries[i]->providerKey && IsEqualGUID(*entries[i]->providerKey, BootProviderKey)) {
-          const DWORD delErr = FwpmFilterDeleteById0(engine, entries[i]->filterId);
-          if (delErr != ERROR_SUCCESS && delErr != FWP_E_FILTER_NOT_FOUND) {
-            FwpmFreeMemory0(reinterpret_cast<void**>(&entries));
-            winCheck(delErr, "Delete owned boot-guard filter");
+  for (const auto& layer : BootLayers) {
+    FWPM_FILTER_ENUM_TEMPLATE0 tmpl{};
+    tmpl.providerKey = const_cast<GUID*>(&BootProviderKey);
+    tmpl.layerKey = layer;
+    tmpl.enumType = FWP_FILTER_ENUM_OVERLAPPING;
+    tmpl.flags = FWP_FILTER_ENUM_FLAG_INCLUDE_BOOTTIME | FWP_FILTER_ENUM_FLAG_INCLUDE_DISABLED;
+    tmpl.actionMask = 0xFFFFFFFF;
+    HANDLE enumHandle = nullptr;
+    winCheck(FwpmFilterCreateEnumHandle0(engine, &tmpl, &enumHandle), "Enumerate owned boot-guard filters");
+    try {
+      for (;;) {
+        FWPM_FILTER0** entries = nullptr;
+        UINT32 returned = 0;
+        winCheck(FwpmFilterEnum0(engine, enumHandle, 128, &entries, &returned), "Read owned boot-guard filters");
+        if (returned == 0) {
+          if (entries) FwpmFreeMemory0(reinterpret_cast<void**>(&entries));
+          break;
+        }
+        for (UINT32 i = 0; i < returned; ++i) {
+          if (entries[i] && entries[i]->providerKey && IsEqualGUID(*entries[i]->providerKey, BootProviderKey)) {
+            const DWORD delErr = FwpmFilterDeleteById0(engine, entries[i]->filterId);
+            if (delErr != ERROR_SUCCESS && delErr != FWP_E_FILTER_NOT_FOUND) {
+              FwpmFreeMemory0(reinterpret_cast<void**>(&entries));
+              winCheck(delErr, "Delete owned boot-guard filter");
+            }
           }
         }
+        FwpmFreeMemory0(reinterpret_cast<void**>(&entries));
       }
-      FwpmFreeMemory0(reinterpret_cast<void**>(&entries));
+      FwpmFilterDestroyEnumHandle0(engine, enumHandle);
+    } catch (...) {
+      FwpmFilterDestroyEnumHandle0(engine, enumHandle);
+      throw;
     }
-    FwpmFilterDestroyEnumHandle0(engine, enumHandle);
-  } catch (...) {
-    FwpmFilterDestroyEnumHandle0(engine, enumHandle);
-    throw;
   }
 
   const DWORD subErr = FwpmSubLayerDeleteByKey0(engine, &BootSubLayerKey);
@@ -1294,28 +1305,32 @@ std::size_t countBootTimeFilters() {
     return 0;
   }
   std::size_t count = 0;
-  FWPM_FILTER_ENUM_TEMPLATE0 tmpl{};
-  tmpl.providerKey = const_cast<GUID*>(&BootProviderKey);
-  tmpl.enumType = FWP_FILTER_ENUM_OVERLAPPING;
-  tmpl.actionMask = 0xFFFFFFFF;
-  HANDLE enumHandle = nullptr;
-  if (FwpmFilterCreateEnumHandle0(engine, &tmpl, &enumHandle) == ERROR_SUCCESS) {
-    for (;;) {
-      FWPM_FILTER0** entries = nullptr;
-      UINT32 returned = 0;
-      if (FwpmFilterEnum0(engine, enumHandle, 128, &entries, &returned) != ERROR_SUCCESS) break;
-      if (returned == 0) {
-        if (entries) FwpmFreeMemory0(reinterpret_cast<void**>(&entries));
-        break;
-      }
-      for (UINT32 i = 0; i < returned; ++i) {
-        if (entries[i] && entries[i]->providerKey && IsEqualGUID(*entries[i]->providerKey, BootProviderKey)) {
-          ++count;
+  for (const auto& layer : BootLayers) {
+    FWPM_FILTER_ENUM_TEMPLATE0 tmpl{};
+    tmpl.providerKey = const_cast<GUID*>(&BootProviderKey);
+    tmpl.layerKey = layer;
+    tmpl.enumType = FWP_FILTER_ENUM_OVERLAPPING;
+    tmpl.flags = FWP_FILTER_ENUM_FLAG_INCLUDE_BOOTTIME | FWP_FILTER_ENUM_FLAG_INCLUDE_DISABLED;
+    tmpl.actionMask = 0xFFFFFFFF;
+    HANDLE enumHandle = nullptr;
+    if (FwpmFilterCreateEnumHandle0(engine, &tmpl, &enumHandle) == ERROR_SUCCESS) {
+      for (;;) {
+        FWPM_FILTER0** entries = nullptr;
+        UINT32 returned = 0;
+        if (FwpmFilterEnum0(engine, enumHandle, 128, &entries, &returned) != ERROR_SUCCESS) break;
+        if (returned == 0) {
+          if (entries) FwpmFreeMemory0(reinterpret_cast<void**>(&entries));
+          break;
         }
+        for (UINT32 i = 0; i < returned; ++i) {
+          if (entries[i] && entries[i]->providerKey && IsEqualGUID(*entries[i]->providerKey, BootProviderKey)) {
+            ++count;
+          }
+        }
+        FwpmFreeMemory0(reinterpret_cast<void**>(&entries));
       }
-      FwpmFreeMemory0(reinterpret_cast<void**>(&entries));
+      FwpmFilterDestroyEnumHandle0(engine, enumHandle);
     }
-    FwpmFilterDestroyEnumHandle0(engine, enumHandle);
   }
   FwpmEngineClose0(engine);
   return count;

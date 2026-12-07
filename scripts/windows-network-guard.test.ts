@@ -91,6 +91,7 @@ describe('Windows guard native build and boundary', () => {
     expect(main.indexOf('L"--guard-service"')).toBeLessThan(main.indexOf('elevatedUser('))
     expect(source).toContain('FWPM_SESSION_FLAG_DYNAMIC')
     expect(source).toContain('FWPM_FILTER_FLAG_BOOTTIME')
+    expect(source).toContain('FWP_FILTER_ENUM_FLAG_INCLUDE_BOOTTIME')
     expect(source).toContain('StartServiceCtrlDispatcherW')
     expect(source).toContain('ClashPartyNetworkGuard')
     expect(source).toContain('SERVICE_DEMAND_START')

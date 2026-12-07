@@ -142,13 +142,32 @@ async function runBootGuardCommand(
     }
     return runElevatedBootGuardCommand(helper, command)
   }
-  const { stdout } = await execute(helper, [command], {
-    timeout: 15000,
-    maxBuffer: 32 * 1024,
-    encoding: 'utf8',
-    windowsHide: true
-  })
-  return parseWindowsBootLeakGuardStatus(stdout)
+  try {
+    const { stdout } = await execute(helper, [command], {
+      timeout: 15000,
+      maxBuffer: 32 * 1024,
+      encoding: 'utf8',
+      windowsHide: true
+    })
+    return parseWindowsBootLeakGuardStatus(stdout)
+  } catch (error) {
+    if (
+      error &&
+      typeof error === 'object' &&
+      'stdout' in error &&
+      typeof error.stdout === 'string' &&
+      error.stdout.trim().length > 0
+    ) {
+      try {
+        parseWindowsBootLeakGuardStatus(error.stdout)
+      } catch (parsed) {
+        if (parsed instanceof Error && parsed.message.startsWith('Windows boot-leak guard: ')) {
+          throw parsed
+        }
+      }
+    }
+    throw error
+  }
 }
 
 export async function inspectWindowsBootLeakGuard(): Promise<WindowsBootLeakGuardStatus> {
