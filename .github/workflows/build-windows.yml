@@ -19,8 +19,6 @@ concurrency:
 env:
   CLASH_PARTY_UPDATE_REPOSITORY: ${{ github.repository }}
   CSC_IDENTITY_AUTO_DISCOVERY: 'false'
-  FORK_RELEASE_NUMBER: ${{ inputs.fork_number }}
-  RELEASE_PLATFORMS: win32
 
 jobs:
   plan:
@@ -31,6 +29,8 @@ jobs:
     env:
       GH_TOKEN: ${{ github.token }}
       GH_REPO: ${{ github.repository }}
+      FORK_RELEASE_NUMBER: ${{ inputs.fork_number }}
+      RELEASE_PLATFORMS: win32
     steps:
       - uses: actions/checkout@v6
         with:
@@ -83,6 +83,8 @@ jobs:
       npm_config_arch: ${{ matrix.arch }}
       npm_config_target_arch: ${{ matrix.arch }}
       BUILD_NUMBER: ${{ github.run_number }}
+      FORK_RELEASE_NUMBER: ${{ inputs.fork_number }}
+      RELEASE_PLATFORMS: win32
     steps:
       - uses: actions/checkout@v6
         with:
@@ -106,6 +108,8 @@ jobs:
     env:
       GH_TOKEN: ${{ github.token }}
       GH_REPO: ${{ github.repository }}
+      FORK_RELEASE_NUMBER: ${{ inputs.fork_number }}
+      RELEASE_PLATFORMS: win32
     steps:
       - uses: actions/checkout@v6
         with:

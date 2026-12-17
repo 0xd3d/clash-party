@@ -36,7 +36,9 @@ beforeEach(() => {
     GITHUB_SHA: commit,
     GITHUB_REF: 'refs/heads/smart_core',
     GITHUB_RUN_NUMBER: '4',
-    GITHUB_RUN_ATTEMPT: '2'
+    GITHUB_RUN_ATTEMPT: '2',
+    FORK_RELEASE_NUMBER: '',
+    RELEASE_PLATFORMS: ''
   }))
     vi.stubEnv(key, value)
   actualCommit = commit
