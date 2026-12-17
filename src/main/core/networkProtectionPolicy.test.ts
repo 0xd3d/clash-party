@@ -297,4 +297,96 @@ describe('protected runtime policy', () => {
     cyclicGroups[1].proxies = ['Landing']
     expect(() => protectionTarget(cyclicTransit)).toThrow('cycle')
   })
+
+  it('auto-adapts third-party airport profiles (DIRECT in MATCH group, plaintext DNS, missing cn rule-providers, leaky Google direct rules) idempotently', () => {
+    const airport = {
+      mode: 'rule',
+      tun: { enable: true, device: 'Mihomo' },
+      dns: {
+        enabled: true,
+        nameserver: ['119.29.29.29', '223.5.5.5'],
+        fallback: ['8.8.8.8', 'tls://1.0.0.1:853']
+      },
+      proxies: [
+        { name: 'JP-Node', type: 'vless', server: 'jp.example.com', port: 443 },
+        { name: 'US-Node', type: 'hysteria2', server: 'us.example.com', port: 443 }
+      ],
+      'proxy-groups': [
+        {
+          name: '🚀 节点选择',
+          type: 'select',
+          proxies: ['🔄 自动切换', 'DIRECT', 'JP-Node', 'US-Node']
+        },
+        { name: '🔄 自动切换', type: 'url-test', proxies: ['JP-Node', 'US-Node'] },
+        { name: '🎯 全球直连', type: 'select', proxies: ['DIRECT', '🚀 节点选择'] },
+        { name: 'Ⓜ️ 微软服务', type: 'select', proxies: ['DIRECT', '🚀 节点选择'] },
+        { name: '🐟 漏网之鱼', type: 'select', proxies: ['🚀 节点选择', 'DIRECT'] }
+      ],
+      rules: [
+        'DOMAIN,dl.google.com,🎯 全球直连',
+        'DOMAIN-SUFFIX,mtalk.google.com,🎯 全球直连',
+        'DOMAIN-SUFFIX,googletagmanager.com,🎯 全球直连',
+        'DOMAIN-SUFFIX,copilot.microsoft.com,Ⓜ️ 微软服务',
+        'DOMAIN-SUFFIX,gemini.google.com,🚀 节点选择',
+        'DOMAIN-SUFFIX,baidu.com,🎯 全球直连',
+        'GEOIP,CN,🎯 全球直连',
+        'MATCH,🐟 漏网之鱼'
+      ]
+    } as unknown as IMihomoConfig
+
+    applyNetworkProtectionPolicy(airport, enabled)
+
+    // Protection chain stripped DIRECT/REJECT and hardened empty-fallback; domestic group untouched
+    const groups = airport['proxy-groups'] as unknown as Array<Record<string, unknown>>
+    expect(groups.find((g) => g.name === '🐟 漏网之鱼')?.proxies).toEqual(['🚀 节点选择'])
+    expect(groups.find((g) => g.name === '🚀 节点选择')?.proxies).toEqual([
+      '🔄 自动切换',
+      'JP-Node',
+      'US-Node'
+    ])
+    expect(groups.find((g) => g.name === '🎯 全球直连')?.proxies).toEqual(['DIRECT', '🚀 节点选择'])
+    expect(protectionTarget(airport)).toBe('🐟 漏网之鱼')
+
+    // Plaintext/typo DNS upgraded to encrypted fake-ip DNS bound to target
+    expect(airport.dns?.enable).toBe(true)
+    expect(airport.dns?.['default-nameserver']).toEqual(['https://1.12.12.12/dns-query#DIRECT'])
+    expect(airport.dns?.['proxy-server-nameserver']).toEqual([
+      'https://1.12.12.12/dns-query#DIRECT'
+    ])
+    expect(airport.dns?.nameserver).toEqual([
+      `https://1.1.1.1/dns-query#${encodeURIComponent('🐟 漏网之鱼')}`
+    ])
+
+    // Missing cn-domain / cn-ip rule-providers auto-injected via target
+    const providers = airport['rule-providers'] as unknown as Record<
+      string,
+      Record<string, unknown>
+    >
+    expect(providers['cn-domain']?.proxy).toBe('🐟 漏网之鱼')
+    expect(providers['cn-ip']?.proxy).toBe('🐟 漏网之鱼')
+
+    // Leaky Google/Copilot direct rules stripped; explicit proxy rule & domestic rules kept
+    const rules = airport.rules as unknown as string[]
+    expect(rules).not.toContain('DOMAIN,dl.google.com,🎯 全球直连')
+    expect(rules).not.toContain('DOMAIN-SUFFIX,mtalk.google.com,🎯 全球直连')
+    expect(rules).not.toContain('DOMAIN-SUFFIX,googletagmanager.com,🎯 全球直连')
+    expect(rules).not.toContain('DOMAIN-SUFFIX,copilot.microsoft.com,Ⓜ️ 微软服务')
+    expect(rules).toContain('DOMAIN-SUFFIX,gemini.google.com,🚀 节点选择')
+    expect(rules).toContain('DOMAIN-SUFFIX,baidu.com,🎯 全球直连')
+
+    // Still rejects DIRECT-only group with no concrete proxy
+    const directOnly = {
+      mode: 'rule',
+      tun: { enable: true, device: 'Mihomo' },
+      proxies: [],
+      'proxy-groups': [{ name: 'Bad', type: 'select', proxies: ['DIRECT'] }],
+      rules: ['MATCH,Bad']
+    } as unknown as IMihomoConfig
+    expect(() => applyNetworkProtectionPolicy(directOnly, enabled)).toThrow()
+
+    // Idempotent on second call
+    const once = structuredClone(airport)
+    applyNetworkProtectionPolicy(airport, enabled)
+    expect(airport).toEqual(once)
+  })
 })

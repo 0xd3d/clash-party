@@ -224,6 +224,200 @@ function assertBootstrap(values: string[] | undefined): void {
   }
 }
 
+const DEFAULT_BOOTSTRAP_DNS = 'https://1.12.12.12/dns-query#DIRECT'
+const DEFAULT_BUSINESS_DNS = 'https://1.1.1.1/dns-query'
+const BUILTIN_NON_PROXY_TARGET = /^(GLOBAL|DNS|DIRECT|COMPATIBLE|PASS|REJECT(?:-DROP)?)$/i
+const ENCRYPTED_DNS_SCHEME = /^(https|tls|quic|h3):\/\//i
+const LEAKY_DIRECT_DOMAIN_SUFFIXES = [
+  'google.com',
+  'googleapis.com',
+  'gstatic.com',
+  'googleusercontent.com',
+  'googletagmanager.com',
+  'googletagservices.com',
+  'googletraveladservices.com',
+  'copilot.microsoft.com',
+  'copilot.cloud.microsoft'
+] as const
+
+function isEncryptedDnsUrl(value: unknown): value is string {
+  return typeof value === 'string' && ENCRYPTED_DNS_SCHEME.test(value.trim())
+}
+
+function matchesSuffix(host: string, suffix: string): boolean {
+  return host === suffix || host.endsWith(`.${suffix}`)
+}
+
+function resolveCandidateTargetName(profile: Partial<IMihomoConfig>, selected = ''): string {
+  const rules = (profile.rules ?? []) as string[]
+  return (
+    selected.trim() ||
+    [...rules]
+      .reverse()
+      .find((r) => r.startsWith('MATCH,'))
+      ?.split(',')[1]
+      ?.trim() ||
+    ''
+  )
+}
+
+/**
+ * Third-party subscriptions commonly include DIRECT/REJECT in their main select/MATCH group.
+ * Strip those non-proxy members from the runtime copy of groups reachable from the protection
+ * target, then re-verify strictly via protectionTarget() so cycles/opaque/empty groups still fail.
+ */
+function sanitizeProtectionTargetGroups(profile: IMihomoConfig, selected = ''): string {
+  try {
+    return protectionTarget(profile, selected)
+  } catch (error) {
+    if (
+      !(error instanceof Error) ||
+      !error.message.includes('Protection target has a direct fallback')
+    ) {
+      throw error
+    }
+  }
+  const root = resolveCandidateTargetName(profile, selected)
+  if (!root || /[,&#\r\n]/.test(root) || BUILTIN_NON_PROXY_TARGET.test(root)) {
+    return protectionTarget(profile, selected)
+  }
+  const groups = (profile['proxy-groups'] ?? []) as Entry[]
+  const proxies = (profile.proxies ?? []) as Entry[]
+  const visited = new Set<string>()
+  const sanitize = (name: string, ancestors: Set<string>): void => {
+    if (ancestors.has(name) || visited.has(name)) return
+    const group = groups.find((entry) => entry.name === name)
+    if (group) {
+      visited.add(name)
+      if (
+        group.use?.length ||
+        group['include-all'] ||
+        group['include-all-proxies'] ||
+        group['include-all-providers'] ||
+        !Array.isArray(group.proxies)
+      ) {
+        return
+      }
+      const nextAncestors = new Set([...ancestors, name])
+      const filtered = group.proxies.filter((member) => !BUILTIN_NON_PROXY_TARGET.test(member))
+      if (filtered.length > 0) {
+        group.proxies = filtered
+        for (const member of filtered) sanitize(member, nextAncestors)
+      }
+      return
+    }
+    const proxy = proxies.find((entry) => entry.name === name)
+    if (typeof proxy?.['dialer-proxy'] === 'string' && proxy['dialer-proxy'].trim()) {
+      visited.add(name)
+      sanitize(proxy['dialer-proxy'].trim(), new Set([...ancestors, name]))
+    }
+  }
+  sanitize(root, new Set())
+  return protectionTarget(profile, selected)
+}
+
+function normalizeProtectionDns(profile: IMihomoConfig): IMihomoDNSConfig {
+  const rawDns = (profile.dns ? structuredClone(profile.dns) : {}) as IMihomoDNSConfig & {
+    enabled?: boolean
+  }
+  if (rawDns.enable !== true) {
+    delete rawDns.enabled
+    rawDns.enable = true
+    rawDns.listen = rawDns.listen || '127.0.0.1:53'
+    rawDns['enhanced-mode'] = rawDns['enhanced-mode'] || 'fake-ip'
+    rawDns['fake-ip-range'] = rawDns['fake-ip-range'] || '198.18.0.1/16'
+    if (!Array.isArray(rawDns['fake-ip-filter']) || rawDns['fake-ip-filter'].length === 0) {
+      rawDns['fake-ip-filter'] = ['+.lan', '+.local']
+    }
+    rawDns.ipv6 = rawDns.ipv6 ?? false
+    rawDns['prefer-h3'] = rawDns['prefer-h3'] ?? false
+    rawDns['use-hosts'] = false
+    rawDns['use-system-hosts'] = false
+  }
+  const existingDefault = Array.isArray(rawDns['default-nameserver'])
+    ? rawDns['default-nameserver']
+    : []
+  if (!existingDefault.length || !existingDefault.some(isEncryptedDnsUrl)) {
+    rawDns['default-nameserver'] = [DEFAULT_BOOTSTRAP_DNS]
+  }
+  const existingProxyServer = Array.isArray(rawDns['proxy-server-nameserver'])
+    ? rawDns['proxy-server-nameserver']
+    : []
+  if (!existingProxyServer.length || !existingProxyServer.some(isEncryptedDnsUrl)) {
+    rawDns['proxy-server-nameserver'] = [...(rawDns['default-nameserver'] ?? [])]
+  }
+  const existingBusiness = Array.isArray(rawDns.nameserver) ? rawDns.nameserver : []
+  const encryptedBusiness = existingBusiness.filter(isEncryptedDnsUrl)
+  if (encryptedBusiness.length === 0) {
+    rawDns.nameserver = [DEFAULT_BUSINESS_DNS]
+    rawDns.fallback = []
+  } else {
+    rawDns.nameserver = encryptedBusiness
+    if (Array.isArray(rawDns.fallback)) {
+      rawDns.fallback = rawDns.fallback.filter(isEncryptedDnsUrl)
+    }
+  }
+  if (Array.isArray(rawDns['direct-nameserver'])) {
+    rawDns['direct-nameserver'] = rawDns['direct-nameserver'].filter(isEncryptedDnsUrl)
+  }
+  return rawDns
+}
+
+function ensureProtectionRuleProviders(profile: IMihomoConfig, target: string): void {
+  const record = profile as unknown as Record<string, unknown>
+  const existing = (record['rule-providers'] ?? {}) as Record<string, unknown>
+  const providers: Record<string, unknown> = { ...existing }
+  if (!providers['cn-domain']) {
+    providers['cn-domain'] = {
+      type: 'http',
+      behavior: 'domain',
+      format: 'mrs',
+      url: 'https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/meta/geo/geosite/cn.mrs',
+      path: './rulesets/cn.mrs',
+      interval: 86400,
+      proxy: target
+    }
+  }
+  if (!providers['cn-ip']) {
+    providers['cn-ip'] = {
+      type: 'http',
+      behavior: 'ipcidr',
+      format: 'mrs',
+      url: 'https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/meta/geo/geoip/cn.mrs',
+      path: './rulesets/cn-ip.mrs',
+      interval: 86400,
+      proxy: target
+    }
+  }
+  record['rule-providers'] = providers
+}
+
+function stripLeakyGoogleDirectRules(profile: IMihomoConfig): void {
+  const rules = profile.rules as unknown[] | undefined
+  if (!Array.isArray(rules) || rules.length === 0) return
+  const directFirstGroups = new Set<string>(['DIRECT'])
+  for (const group of (profile['proxy-groups'] ?? []) as Entry[]) {
+    if (
+      group.name &&
+      Array.isArray(group.proxies) &&
+      group.proxies[0]?.toUpperCase() === 'DIRECT'
+    ) {
+      directFirstGroups.add(group.name)
+    }
+  }
+  profile.rules = rules.filter((entry) => {
+    if (typeof entry !== 'string') return true
+    const parsed = parseAuditRule(entry)
+    if (!parsed) return true
+    if (parsed.type !== 'DOMAIN' && parsed.type !== 'DOMAIN-SUFFIX') return true
+    const fields = splitRuleFields(entry)
+    const dest = fields[2]?.trim()
+    if (!dest || !directFirstGroups.has(dest)) return true
+    const domain = parsed.payload.trim().toLowerCase()
+    return !LEAKY_DIRECT_DOMAIN_SUFFIXES.some((suffix) => matchesSuffix(domain, suffix))
+  }) as []
+}
+
 /** Applied after overrides, in both standard and simple compilation paths. No stored profile edits. */
 export function applyNetworkProtectionPolicy(profile: IMihomoConfig, settings: Settings): void {
   if (!settings.networkProtection) return
@@ -231,7 +425,7 @@ export function applyNetworkProtectionPolicy(profile: IMihomoConfig, settings: S
     throw new Error('Enable local system DNS takeover before network protection')
   if (profile.tun?.enable !== true || profile.mode !== 'rule')
     throw new Error('Network protection requires an enabled TUN in rule mode')
-  const target = protectionTarget(profile, settings.networkProtectionProxyGroup)
+  const target = sanitizeProtectionTargetGroups(profile, settings.networkProtectionProxyGroup)
   const proxies = (profile.proxies ?? []) as Entry[]
   const groups = (profile['proxy-groups'] ?? []) as Array<Entry & { 'empty-fallback'?: string }>
   const hardened = new Set<string>()
@@ -250,8 +444,7 @@ export function applyNetworkProtectionPolicy(profile: IMihomoConfig, settings: S
     }
   }
   harden(target)
-  if (!profile.dns?.enable) throw new Error('Network protection requires the core DNS listener')
-  const dns = structuredClone(profile.dns)
+  const dns = normalizeProtectionDns(profile)
   assertBootstrap(dns['default-nameserver'])
   if (!dns['proxy-server-nameserver']?.length)
     dns['proxy-server-nameserver'] = [...(dns['default-nameserver'] ?? [])]
@@ -262,7 +455,8 @@ export function applyNetworkProtectionPolicy(profile: IMihomoConfig, settings: S
   if (!dns.nameserver?.length) throw new Error('Network protection requires encrypted business DNS')
   const policy: NonNullable<IMihomoDNSConfig['nameserver-policy']> = {}
   for (const [key, raw] of Object.entries(dns['nameserver-policy'] ?? {})) {
-    const values = typeof raw === 'string' ? [raw] : raw
+    const values = (typeof raw === 'string' ? [raw] : raw).filter(isEncryptedDnsUrl)
+    if (!values.length) continue
     policy[key] = values.map((server) =>
       PRESERVED_DIRECT_DNS_KEYS.has(key) && server === QQ_MUSIC_DNS_EXCEPTION
         ? server
@@ -332,6 +526,8 @@ export function applyNetworkProtectionPolicy(profile: IMihomoConfig, settings: S
     fields[policyIndex] = 'REJECT'
     return [rule, fields.join(',')]
   })
+  ensureProtectionRuleProviders(profile, target)
+  stripLeakyGoogleDirectRules(profile)
   profile.rules = [
     ...guardedPrefix,
     ...(profile.rules ?? []).filter((r) => !guardedPrefix.includes(r))

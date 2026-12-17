@@ -362,13 +362,35 @@ const Tun: React.FC = () => {
               </Button>
             )}
             {!networkProtection && (
-              <Button
-                size="sm"
-                isLoading={protectionBusy}
-                onPress={() => void applyProtection(false)}
-              >
-                {t('tun.protection.recover')}
-              </Button>
+              <div className="flex flex-wrap gap-2">
+                <Button
+                  size="sm"
+                  color="primary"
+                  isLoading={protectionBusy}
+                  onPress={async () => {
+                    setProtectionBusy(true)
+                    try {
+                      await patchAppConfig({
+                        networkProtectionProxyGroup: protectionTargetInput.trim(),
+                        networkProtectionPublicUDP: protectionUDP
+                      })
+                    } catch (error) {
+                      showErrorSync(error, t('common.error.updateCoreConfigFailed'))
+                    } finally {
+                      setProtectionBusy(false)
+                    }
+                  }}
+                >
+                  {t('common.save')}
+                </Button>
+                <Button
+                  size="sm"
+                  isLoading={protectionBusy}
+                  onPress={() => void applyProtection(false)}
+                >
+                  {t('tun.protection.recover')}
+                </Button>
+              </div>
             )}
           </SettingCard>
         )}

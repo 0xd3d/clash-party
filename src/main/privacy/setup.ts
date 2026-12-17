@@ -55,7 +55,12 @@ async function snapshot() {
   if (!id || id === 'default')
     throw new Error('Import and select a complete profile before protection setup')
   const [item, source] = await Promise.all([getProfileItem(id), getProfileStr(id)])
-  const plan = planProtectionSetup(app, control, process.platform)
+  const plan = planProtectionSetup(
+    app,
+    control,
+    process.platform,
+    app.networkProtectionProxyGroup ?? ''
+  )
   const candidateApp = { ...app, ...plan.appPatch }
   const directory = await mkdtemp(path.join(os.tmpdir(), 'clash-protection-setup-'))
   try {
@@ -89,7 +94,10 @@ async function snapshot() {
       workDir: directory,
       timeoutMs: 10_000
     })
-    plan.appPatch.networkProtectionProxyGroup = protectionTarget(runtime)
+    plan.appPatch.networkProtectionProxyGroup = protectionTarget(
+      runtime,
+      plan.appPatch.networkProtectionProxyGroup
+    )
     const settingsChanged =
       !isDeepStrictEqual(control, plan.control) ||
       Object.entries(plan.appPatch).some(([key, value]) => !isDeepStrictEqual(app[key], value))

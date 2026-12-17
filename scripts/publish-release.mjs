@@ -13,14 +13,24 @@ if (process.env.GH_REPO !== process.env.GITHUB_REPOSITORY)
   throw new Error('Publication must target this fork')
 const repository = process.env.GH_REPO
 assertReleaseTag(repository, plan)
+const platforms = (process.env.RELEASE_PLATFORMS || 'win32,darwin')
+  .split(',')
+  .map((item) => item.trim())
+  .filter(Boolean)
+if (!platforms.length || platforms.some((p) => p !== 'win32' && p !== 'darwin'))
+  throw new Error('Invalid RELEASE_PLATFORMS')
 const root = 'release-assets'
 const required = []
 for (const arch of ['x64', 'arm64']) {
-  required.push(
-    `clash-party-windows-${plan.version}-${arch}-setup.exe`,
-    `clash-party-windows-${plan.version}-${arch}-portable.7z`,
-    `clash-party-macos-${plan.version}-${arch}.pkg`
-  )
+  if (platforms.includes('win32')) {
+    required.push(
+      `clash-party-windows-${plan.version}-${arch}-setup.exe`,
+      `clash-party-windows-${plan.version}-${arch}-portable.7z`
+    )
+  }
+  if (platforms.includes('darwin')) {
+    required.push(`clash-party-macos-${plan.version}-${arch}.pkg`)
+  }
 }
 for (const name of required) {
   const bytes = readFileSync(path.join(root, name))
@@ -30,7 +40,7 @@ for (const name of required) {
   if (createHash('sha256').update(bytes).digest('hex') !== expected)
     throw new Error(`Checksum mismatch: ${name}`)
 }
-for (const platform of ['win32', 'darwin'])
+for (const platform of platforms)
   for (const arch of ['x64', 'arm64']) {
     const manifest = JSON.parse(
       readFileSync(path.join(root, `build-manifest-${platform}-${arch}.json`), 'utf8')
@@ -81,7 +91,7 @@ if (existing.status === 0) {
   } else if (
     required.some((name) => !names.has(name) || !names.has(`${name}.sha256`)) ||
     (!plan.prerelease && !names.has('latest.yml')) ||
-    ['win32', 'darwin'].some((platform) =>
+    platforms.some((platform) =>
       ['x64', 'arm64'].some((arch) => !names.has(`build-manifest-${platform}-${arch}.json`))
     )
   )
